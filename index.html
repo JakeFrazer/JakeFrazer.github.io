@@ -1,0 +1,2706 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Планировщик Целей (Глобальные Цели и Мероприятия)</title>
+    
+    <!-- Подключение Firebase -->
+    <script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-firestore-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.6.1/firebase-auth-compat.js"></script>
+    
+    <!-- Подключение Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Подключение Chart.js для графиков -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    
+    <script>
+        // ==================== FIREBASE CONFIGURATION ====================
+        const firebaseConfig = {
+            apiKey: "AIzaSyCuYvcgzHMQkcV8hh_hqzvfYlSquWzYfWI",
+            authDomain: "abobus-6a4c6.firebaseapp.com",
+            projectId: "abobus-6a4c6",
+            storageBucket: "abobus-6a4c6.firebasestorage.app",
+            messagingSenderId: "232681464335",
+            appId: "1:232681464335:web:7a983174a27598c4b0797a"
+        };
+
+        // Инициализация Firebase
+        const app = firebase.initializeApp(firebaseConfig);
+        const db = firebase.firestore();
+        const auth = firebase.auth();
+
+        // ==================== FIREBASE AUTHENTICATION ====================
+        let currentUser = null;
+        let isOnline = false;
+
+        // Функция для входа пользователя
+        async function loginUser(email, password) {
+            try {
+                const userCredential = await auth.signInWithEmailAndPassword(email, password);
+                currentUser = userCredential.user;
+                isOnline = true;
+                alertMessage('Успешный вход! Синхронизация включена.', 'bg-green-500');
+                
+                // Загружаем данные из Firestore после входа
+                await loadUserDataFromFirestore();
+                
+                setupAuthUI();
+                return true;
+            } catch (error) {
+                console.error('Ошибка входа:', error);
+                alertMessage('Ошибка входа: ' + error.message, 'bg-red-500');
+                return false;
+            }
+        }
+
+        // Функция для регистрации пользователя
+        async function registerUser(email, password) {
+            try {
+                const userCredential = await auth.createUserWithEmailAndPassword(email, password);
+                currentUser = userCredential.user;
+                isOnline = true;
+                alertMessage('Успешная регистрация! Синхронизация включена.', 'bg-green-500');
+                
+                // Сохраняем текущие (возможно, локальные) данные в Firestore после регистрации
+                await saveAllDataToFirestore();
+
+                setupAuthUI();
+                return true;
+            } catch (error) {
+                console.error('Ошибка регистрации:', error);
+                alertMessage('Ошибка регистрации: ' + error.message, 'bg-red-500');
+                return false;
+            }
+        }
+
+        // Функция для выхода
+        async function logoutUser() {
+            try {
+                await auth.signOut();
+                currentUser = null;
+                isOnline = false;
+                alertMessage('Вы вышли из системы. Работа в офлайн-режиме.', 'bg-blue-500');
+                setupAuthUI();
+            } catch (error) {
+                console.error('Ошибка выхода:', error);
+                alertMessage('Ошибка выхода: ' + error.message, 'bg-red-500');
+            }
+        }
+
+        // Обновление UI в зависимости от статуса аутентификации
+        function setupAuthUI() {
+            const authSection = document.getElementById('auth-section');
+            const userInfo = document.getElementById('user-info');
+            const loginBtn = document.getElementById('login-btn');
+            const registerBtn = document.getElementById('register-btn');
+            const logoutBtn = document.getElementById('logout-btn');
+            const syncStatus = document.getElementById('sync-status');
+            const headerMessage = document.querySelector('header p.text-sm');
+
+            if (currentUser) {
+                authSection.classList.add('hidden');
+                userInfo.classList.remove('hidden');
+                document.getElementById('user-email').textContent = currentUser.email;
+                
+                if (syncStatus) {
+                    syncStatus.textContent = 'Синхронизация: ВКЛ';
+                    syncStatus.className = 'text-xs text-green-600 font-medium';
+                }
+                if (headerMessage) {
+                    headerMessage.textContent = 'Данные синхронизируются с облаком.';
+                    headerMessage.className = 'text-sm text-green-600';
+                }
+
+            } else {
+                authSection.classList.remove('hidden');
+                userInfo.classList.add('hidden');
+                
+                if (syncStatus) {
+                    syncStatus.textContent = 'Синхронизация: ВЫКЛ (офлайн)';
+                    syncStatus.className = 'text-xs text-gray-500';
+                }
+                 if (headerMessage) {
+                    headerMessage.textContent = 'Сохранение данных происходит локально в браузере (LocalStorage).';
+                    headerMessage.className = 'text-sm text-red-500';
+                }
+                
+                // Возвращаемся к локальным данным
+                loadFromLocalStorage();
+                // Обновляем UI после загрузки локальных данных
+                updateUIAfterDataLoad();
+            }
+        }
+
+        // === ИЗМЕНЕНИЕ НАЧАЛО ===
+        // Слушатель изменения состояния аутентификации
+        // (Это главный обработчик, который срабатывает при загрузке страницы)
+        auth.onAuthStateChanged(async (user) => {
+            if (user) {
+                // Пользователь вошел в систему (или сессия была восстановлена)
+                currentUser = user;
+                isOnline = true;
+                
+                // === ВОТ КЛЮЧЕВОЕ ДОБАВЛЕНИЕ ===
+                // Загружаем данные из Firestore, как только пользователь определен
+                await loadUserDataFromFirestore();
+                
+                // setupAuthUI() вызывается *после* загрузки данных,
+                // чтобы UI не "моргал"
+                setupAuthUI();
+                
+            } else {
+                // Пользователь вышел из системы
+                currentUser = null;
+                isOnline = false;
+                
+                // setupAuthUI() обработает загрузку из localStorage
+                setupAuthUI();
+            }
+        });
+        // === ИЗМЕНЕНИЕ КОНЕЦ ===
+
+
+        // ==================== FIRESTORE OPERATIONS ====================
+        
+        // Сохранение всех данных пользователя в Firestore
+        async function saveAllDataToFirestore() {
+            if (!currentUser) {
+                console.log('Пользователь не авторизован, синхронизация пропущена');
+                return true; // Возвращаем true, так как это не ошибка
+            }
+            
+            try {
+                // Упаковываем все данные в один объект
+                const userData = {
+                    plansData: plansData,
+                    userCategories: userCategories,
+                    globalGoals: globalGoals,
+                    globalGoalsText: globalGoalsText,
+                    wellbeingData: wellbeingData,
+                    cellHeightClass: currentCellHeightClass,
+                    isMaximized: isMaximized,
+                    lastUpdated: firebase.firestore.FieldValue.serverTimestamp()
+                };
+
+                // Сохраняем в документ с ID пользователя
+                await db.collection('userData').doc(currentUser.uid).set(userData, { merge: true });
+                console.log('Данные успешно сохранены в Firestore');
+                return true;
+            } catch (error) {
+                console.error('Ошибка сохранения в Firestore:', error);
+                // НЕ показываем сообщение об ошибке пользователю при обычных операциях
+                return false;
+            }
+        }
+
+        // Загрузка данных пользователя из Firestore
+        async function loadUserDataFromFirestore() {
+            if (!currentUser) {
+                console.log('Пользователь не авторизован, загрузка из Firestore пропущена');
+                return false;
+            }
+            
+            try {
+                const doc = await db.collection('userData').doc(currentUser.uid).get();
+                
+                if (doc.exists) {
+                    const userData = doc.data();
+                    
+                    // Восстанавливаем данные из Firestore
+                    plansData = userData.plansData || {};
+                    userCategories = userData.userCategories || [...defaultCategories];
+                    globalGoals = userData.globalGoals || [];
+                    globalGoalsText = userData.globalGoalsText || '';
+                    wellbeingData = userData.wellbeingData || {};
+                    currentCellHeightClass = userData.cellHeightClass || 'h-32';
+                    isMaximized = userData.isMaximized || false;
+                    
+                    // Обновляем UI
+                    updateUIAfterDataLoad();
+                    console.log('Данные загружены из Firestore');
+                    return true;
+                } else {
+                    console.log('Документ не найден, создаем новый (сохраняя текущие данные)');
+                    // Если у пользователя нет данных в облаке,
+                    // сохраняем то, что у него есть сейчас (из localStorage)
+                    await saveAllDataToFirestore();
+                    return true;
+                }
+            } catch (error) {
+                console.error('Ошибка загрузки из Firestore:', error);
+                // НЕ показываем сообщение об ошибке пользователю
+                return false;
+            }
+        }
+
+        // Умная синхронизация - только для авторизованных пользователей
+        function smartSync() {
+            // Если пользователь не авторизован, эта функция ничего не делает.
+            // Данные сохраняются только в localStorage (что уже сделано в
+            // функциях save...ToLocalStorage)
+            if (currentUser) {
+                // Используем setTimeout чтобы не блокировать UI
+                setTimeout(() => {
+                    saveAllDataToFirestore().then(success => {
+                        if (success) {
+                            // Тихая синхронизация - не показываем сообщение при успехе
+                            console.log('Данные синхронизированы с облаком');
+                        }
+                        // При ошибке не показываем сообщение - данные сохранены локально
+                    });
+                }, 100);
+            }
+        }
+
+        // ==================== ORIGINAL APP VARIABLES ====================
+        
+        // --- Глобальные Переменные для Офлайн-Хранения ---
+        let plansData = {}; 
+        let globalGoalsText = '';
+        let currentYear, currentMonth;
+        let selectedDate = null; 
+        
+        // Массив доступных классов высоты
+        const heightClasses = ['h-28', 'h-32', 'h-40', 'h-48', 'h-56', 'h-64'];
+        let currentCellHeightClass = 'h-32';
+        let isMaximized = false;
+
+        // Доступные цвета для кастомных категорий
+        const availableColors = [
+            { id: 'red', color: 'bg-red-500' },
+            { id: 'green', color: 'bg-green-500' },
+            { id: 'blue', color: 'bg-blue-500' },
+            { id: 'yellow', color: 'bg-yellow-500' },
+            { id: 'purple', color: 'bg-purple-500' },
+            { id: 'pink', color: 'bg-pink-500' },
+            { id: 'orange', color: 'bg-orange-500' },
+            { id: 'cyan', color: 'bg-cyan-500' }
+        ];
+
+        // Дефолтные категории
+        const defaultCategories = [
+            { id: 'work', name: 'Работа', color: 'bg-indigo-500' },
+            { id: 'health', name: 'Здоровье', color: 'bg-teal-500' },
+            { id: 'personal', name: 'Личное развитие', color: 'bg-rose-500' },
+            { id: 'finance', name: 'Финансы', color: 'bg-amber-500' }
+        ];
+        
+        let userCategories = [];
+        let globalGoals = [];
+        let wellbeingData = {};
+
+        // --- Утилиты ---
+        function generateUUID() {
+             return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
+                var r = Math.random() * 16 | 0, v = c == 'x' ? r : (r & 0x3 | 0x8);
+                return v.toString(16);
+            });
+        }
+        
+        function getDateString(date) {
+            const year = date.getFullYear();
+            const month = String(date.getMonth() + 1).padStart(2, '0');
+            const day = String(date.getDate()).padStart(2, '0');
+            return `${year}-${month}-${day}`;
+        }
+
+        function getCategoryById(id) {
+            return userCategories.find(c => c.id === id);
+        }
+        
+        // --- СОХРАНЕНИЕ В LOCALSTORAGE ---
+        function saveCellHeightToLocalStorage() {
+            localStorage.setItem('cellHeightClass', currentCellHeightClass);
+            smartSync(); // Пытаемся синхронизировать с облаком
+        }
+
+        function saveCalendarWidthToLocalStorage() {
+            localStorage.setItem('isMaximized', isMaximized);
+            smartSync(); // Пытаемся синхронизировать с облаком
+        }
+
+        function savePlansToLocalStorage() {
+            localStorage.setItem('dailyPlans', JSON.stringify(plansData));
+            renderCalendar(currentYear, currentMonth); 
+            renderTodayBlock();
+            smartSync(); // Пытаемся синхронизировать с облаком
+        }
+        
+        function saveCategoriesToLocalStorage() {
+            localStorage.setItem('customCategories', JSON.stringify(userCategories));
+            renderCategoryList();
+            renderTodayBlock();
+            renderGlobalGoals();
+            smartSync(); // Пытаемся синхронизировать с облаком
+        }
+        
+        function saveGlobalGoalsToLocalStorage() {
+            localStorage.setItem('globalGoalsList', JSON.stringify(globalGoals));
+            renderGlobalGoals();
+            smartSync(); // Пытаемся синхронизировать с облаком
+        }
+        
+        function saveWellbeingToLocalStorage() {
+            localStorage.setItem('wellbeingData', JSON.stringify(wellbeingData));
+            smartSync(); // Пытаемся синхронизировать с облаком
+        }
+
+        function saveGlobalGoalsTextToLocalStorage() {
+            const textarea = document.getElementById('global-goals-notepad');
+            if (textarea) {
+                globalGoalsText = textarea.value;
+                localStorage.setItem('globalGoals', globalGoalsText);
+                alertMessage('Глобальные цели сохранены.', 'bg-indigo-500');
+                smartSync(); // Пытаемся синхронизировать с облаком
+            }
+        }
+
+        // --- Инициализация и Загрузка ---
+        function initializeApp() {
+            // Загрузка из localStorage
+            // Это будет состоянием по умолчанию,
+            // пока onAuthStateChanged не загрузит данные из облака
+            loadFromLocalStorage();
+            
+            // Настройка Firebase auth UI
+            // onAuthStateChanged сработает АСИНХРОННО
+            // и вызовет setupAuthUI() и loadUserDataFromFirestore()
+            // когда получит ответ от Firebase
+            
+            // Настраиваем остальное приложение
+            setupCalendar();
+            setupModalListeners();
+            renderLayout();
+            renderTodayBlock();
+            renderGlobalGoals();
+        }
+
+        // Вспомогательная функция для загрузки из localStorage
+        function loadFromLocalStorage() {
+            console.log('Загрузка из LocalStorage (офлайн-режим)');
+            currentCellHeightClass = localStorage.getItem('cellHeightClass') || 'h-32';
+            isMaximized = localStorage.getItem('isMaximized') === 'true';
+            
+            const storedPlans = localStorage.getItem('dailyPlans');
+            plansData = {};
+            if (storedPlans) {
+                try {
+                    plansData = JSON.parse(storedPlans);
+                } catch(e) { console.error("Ошибка парсинга dailyPlans:", e); }
+            }
+            
+            globalGoalsText = localStorage.getItem('globalGoals') || '';
+            
+            const storedGlobalGoals = localStorage.getItem('globalGoalsList');
+            globalGoals = [];
+            if (storedGlobalGoals) {
+                try {
+                    globalGoals = JSON.parse(storedGlobalGoals);
+                } catch(e) { console.error("Ошибка парсинга globalGoalsList:", e); }
+            }
+            
+            const storedWellbeing = localStorage.getItem('wellbeingData');
+            wellbeingData = {};
+            if (storedWellbeing) {
+                try {
+                    wellbeingData = JSON.parse(storedWellbeing);
+                } catch(e) { console.error("Ошибка парсинга wellbeingData:", e); }
+            }
+
+            const storedCategories = localStorage.getItem('customCategories');
+            userCategories = [...defaultCategories];
+            if (storedCategories) {
+                try {
+                    userCategories = JSON.parse(storedCategories);
+                } catch(e) { console.error("Ошибка парсинга customCategories:", e); }
+            }
+
+            // Обновляем блокнот глобальных целей
+            const notepad = document.getElementById('global-goals-notepad');
+            if (notepad) {
+                notepad.value = globalGoalsText;
+                if (!notepad.dataset.listenerAdded) {
+                     notepad.addEventListener('input', debounce(saveGlobalGoalsTextToLocalStorage, 1000));
+                     notepad.dataset.listenerAdded = 'true';
+                }
+            }
+        }
+
+        // Функция для обновления UI после загрузки данных
+        // (Вызывается и после загрузки из LocalStorage, и после Firestore)
+        function updateUIAfterDataLoad() {
+            const notepad = document.getElementById('global-goals-notepad');
+            if (notepad) {
+                notepad.value = globalGoalsText;
+            }
+            
+            // Убедимся, что календарь существует, прежде чем рендерить
+            if (document.getElementById('calendar-grid')) {
+                renderCalendar(currentYear, currentMonth);
+                renderTodayBlock();
+                renderGlobalGoals();
+                renderLayout();
+            }
+        }
+
+        // --- Утилита для задержки сохранения (debounce) ---
+        function debounce(func, timeout = 300){
+            let timer;
+            return (...args) => {
+                clearTimeout(timer);
+                timer = setTimeout(() => { func.apply(this, args); }, timeout);
+            };
+        }
+        
+        // --- Управление Модальным окном Категорий ---
+        function openCategoryModal() {
+            renderCategoryList();
+            document.getElementById('category-manager-modal').classList.remove('hidden');
+        }
+
+        function closeCategoryModal() {
+            document.getElementById('category-manager-modal').classList.add('hidden');
+        }
+        
+        // --- Управление Модальным окном Статистики ---
+        function openStatsModal() {
+            renderStatsCharts();
+            document.getElementById('stats-modal').classList.remove('hidden');
+        }
+
+        function closeStatsModal() {
+            document.getElementById('stats-modal').classList.add('hidden');
+        }
+
+        // --- Управление Модальным окном Массового Ввода ---
+        function openMassEntryModal() {
+            const today = getDateString(new Date());
+            document.getElementById('mass-start-date').value = today;
+            document.getElementById('mass-end-date').value = today;
+            
+            document.getElementById('mass-goal-text').value = '';
+            document.getElementById('mass-event-text').value = '';
+            document.getElementById('mass-category-container').innerHTML = '';
+            document.getElementById('mass-entry-message').textContent = '';
+            document.getElementById('mass-entry-message').classList.add('hidden');
+
+            const massCategoryContainer = document.getElementById('mass-category-container');
+            massCategoryContainer.innerHTML = userCategories.map(cat => {
+                return `
+                    <div class="flex items-center">
+                        <input id="mass-cat-${cat.id}" type="checkbox" value="${cat.id}" class="mass-goal-category-checkbox h-4 w-4 text-teal-600 border-gray-300 rounded focus:ring-teal-500">
+                        <label for="mass-cat-${cat.id}" class="ml-2 text-sm text-gray-700">${cat.name}</label>
+                    </div>
+                `;
+            }).join('');
+
+            document.getElementById('mass-entry-modal').classList.remove('hidden');
+        }
+
+        function closeMassEntryModal() {
+            document.getElementById('mass-entry-modal').classList.add('hidden');
+        }
+
+        // Новая функция для получения массива дат в диапазоне с учетом паттерна
+        function getDatesInRange(startDateStr, endDateStr, pattern) {
+            const dates = [];
+            
+            const [startYear, startMonth, startDay] = startDateStr.split('-').map(Number);
+            const [endYear, endMonth, endDay] = endDateStr.split('-').map(Number);
+            
+            const start = new Date(startYear, startMonth - 1, startDay);
+            const end = new Date(endYear, endMonth - 1, endDay);
+            
+            if (isNaN(start.getTime()) || isNaN(end.getTime()) || start > end) {
+                return dates;
+            }
+
+            let currentDate = new Date(start);
+
+            while (currentDate.getTime() <= end.getTime()) {
+                const dayOfWeek = currentDate.getDay();
+                const dayOfMonth = currentDate.getDate();
+
+                let shouldInclude = true;
+
+                switch (pattern) {
+                    case 'every_day':
+                        break;
+                    case 'weekdays':
+                        shouldInclude = (dayOfWeek >= 1 && dayOfWeek <= 5);
+                        break;
+                    case 'weekends':
+                        shouldInclude = (dayOfWeek === 0 || dayOfWeek === 6);
+                        break;
+                    case 'even':
+                        shouldInclude = (dayOfMonth % 2 === 0);
+                        break;
+                    case 'odd':
+                        shouldInclude = (dayOfMonth % 2 !== 0);
+                        break;
+                    case 'mwf':
+                        shouldInclude = (dayOfWeek === 1 || dayOfWeek === 3 || dayOfWeek === 5);
+                        break;
+                    case 'tts':
+                        shouldInclude = (dayOfWeek === 2 || dayOfWeek === 4 || dayOfWeek === 6);
+                        break;
+                    default:
+                        shouldInclude = false;
+                        break;
+                }
+
+                if (shouldInclude) {
+                    dates.push(getDateString(currentDate));
+                }
+
+                currentDate.setDate(currentDate.getDate() + 1);
+            }
+            return dates;
+        }
+        
+        // Объединенная функция для добавления и удаления
+        function processMassEntry(action) {
+            const isDeletion = (action === 'delete');
+            const startDateStr = document.getElementById('mass-start-date').value;
+            const endDateStr = document.getElementById('mass-end-date').value;
+            const pattern = document.getElementById('mass-recurrence-pattern').value;
+            
+            const goalText = document.getElementById('mass-goal-text').value.trim();
+            const eventText = document.getElementById('mass-event-text').value.trim();
+            
+            const selectedCategories = Array.from(document.querySelectorAll('.mass-goal-category-checkbox:checked'))
+                .map(checkbox => checkbox.value);
+
+            const messageBox = document.getElementById('mass-entry-message');
+            messageBox.className = 'text-sm font-medium p-2 rounded-lg mt-3 hidden';
+            
+            // Базовая валидация
+            if (!startDateStr || !endDateStr) {
+                messageBox.textContent = 'Выберите начальную и конечную даты.';
+                messageBox.classList.remove('hidden');
+                messageBox.classList.add('text-red-700', 'bg-red-100');
+                return;
+            }
+            
+            if (!goalText && !eventText) {
+                messageBox.textContent = isDeletion 
+                    ? 'Введите текст для цели ИЛИ мероприятия, которое нужно удалить.'
+                    : 'Введите текст для цели ИЛИ для мероприятия, которое нужно добавить.';
+                messageBox.classList.remove('hidden');
+                messageBox.classList.add('text-red-700', 'bg-red-100');
+                return;
+            }
+            
+            if (!isDeletion && goalText && selectedCategories.length === 0) {
+                messageBox.textContent = 'Если добавляете цель, выберите хотя бы одну категорию.';
+                messageBox.classList.remove('hidden');
+                messageBox.classList.add('text-red-700', 'bg-red-100');
+                return;
+            }
+
+            const datesToApply = getDatesInRange(startDateStr, endDateStr, pattern);
+
+            if (datesToApply.length === 0) {
+                 messageBox.textContent = 'Не найдено дат в указанном диапазоне с выбранным паттерном.';
+                 messageBox.classList.remove('hidden');
+                 messageBox.classList.add('text-yellow-700', 'bg-yellow-100');
+                 return;
+            }
+            
+            let datesProcessed = 0;
+            
+            datesToApply.forEach(date => {
+                if (!plansData[date]) {
+                    if (isDeletion) return;
+                    plansData[date] = { goals: [], events: [] };
+                }
+                
+                let dayChanged = false;
+
+                // 1. Обработка Цели
+                if (goalText) {
+                    if (isDeletion) {
+                        const initialCount = plansData[date].goals.length;
+                        plansData[date].goals = plansData[date].goals.filter(g => g.text !== goalText);
+                        if (plansData[date].goals.length < initialCount) {
+                            dayChanged = true;
+                        }
+                    } else {
+                        const isGoalDuplicate = plansData[date].goals.some(g => g.text === goalText);
+                        if (!isGoalDuplicate) {
+                            plansData[date].goals.push({
+                                id: generateUUID(),
+                                text: goalText,
+                                isCompleted: false,
+                                categories: selectedCategories
+                            });
+                            dayChanged = true;
+                        }
+                    }
+                }
+                
+                // 2. Обработка Мероприятия
+                if (eventText) {
+                    if (isDeletion) {
+                        const initialCount = plansData[date].events.length;
+                        plansData[date].events = plansData[date].events.filter(e => e.text !== eventText);
+                        if (plansData[date].events.length < initialCount) {
+                            dayChanged = true;
+                        }
+                    } else {
+                        const isEventDuplicate = plansData[date].events.some(e => e.text === eventText);
+                        if (!isEventDuplicate) {
+                            plansData[date].events.push({
+                                id: generateUUID(),
+                                text: eventText
+                            });
+                            dayChanged = true;
+                        }
+                    }
+                }
+                
+                if (dayChanged) {
+                    datesProcessed++;
+                }
+
+                if (isDeletion && plansData[date].goals.length === 0 && plansData[date].events.length === 0) {
+                    delete plansData[date];
+                }
+            });
+            
+            savePlansToLocalStorage();
+            
+            if (isDeletion) {
+                if (datesProcessed > 0) {
+                     messageBox.textContent = `Успешно удалено целей/мероприятий в ${datesProcessed} днях.`;
+                     messageBox.classList.remove('hidden');
+                     messageBox.classList.add('text-green-700', 'bg-green-100');
+                } else {
+                     messageBox.textContent = `Не найдено целей/мероприятий с указанным текстом для удаления.`;
+                     messageBox.classList.remove('hidden');
+                     messageBox.classList.add('text-yellow-700', 'bg-yellow-100');
+                }
+            } else {
+                 messageBox.textContent = `Успешно добавлено записей (целей и/или мероприятий) в ${datesProcessed} днях.`;
+                 messageBox.classList.remove('hidden');
+                 messageBox.classList.add('text-green-700', 'bg-green-100');
+
+                 document.getElementById('mass-goal-text').value = '';
+                 document.getElementById('mass-event-text').value = '';
+                 document.querySelectorAll('.mass-goal-category-checkbox:checked').forEach(c => c.checked = false);
+            }
+
+            renderCalendar(currentYear, currentMonth);
+            renderTodayBlock();
+        }
+
+        function renderCategoryList() {
+            const listContainer = document.getElementById('category-list');
+            listContainer.innerHTML = '';
+            
+            userCategories.forEach(cat => {
+                listContainer.innerHTML += `
+                    <div class="flex items-center justify-between p-3 bg-white">
+                        <div class="flex items-center">
+                            <span class="w-4 h-4 rounded-full ${cat.color} mr-3 border border-gray-300"></span>
+                            <span class="text-sm font-medium text-gray-800">${cat.name}</span>
+                        </div>
+                        <button data-id="${cat.id}" class="delete-category-btn text-red-500 hover:text-red-700 transition">
+                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                        </button>
+                    </div>
+                `;
+            });
+
+            listContainer.querySelectorAll('.delete-category-btn').forEach(btn => {
+                btn.addEventListener('click', (e) => deleteCategory(e.currentTarget.dataset.id));
+            });
+            
+            const colorSelect = document.getElementById('new-category-color');
+            colorSelect.innerHTML = availableColors.map(c => 
+                `<option value="${c.color}" class="${c.color.replace('bg-', 'text-')}">${c.id.charAt(0).toUpperCase() + c.id.slice(1)}</option>`
+            ).join('');
+        }
+
+        function deleteCategory(id) {
+            userCategories = userCategories.filter(c => c.id !== id);
+            renderCategoryList();
+            alertMessage('Категория удалена из списка. Сохраните изменения!', 'bg-red-500');
+        }
+
+        function addNewCategory() {
+            const nameInput = document.getElementById('new-category-name');
+            const colorSelect = document.getElementById('new-category-color');
+            
+            const name = nameInput.value.trim();
+            const color = colorSelect.value;
+
+            if (!name) {
+                alertMessage('Введите название категории.', 'bg-yellow-500');
+                return;
+            }
+
+            if (userCategories.some(c => c.name.toLowerCase() === name.toLowerCase())) {
+                 alertMessage('Категория с таким именем уже существует.', 'bg-yellow-500');
+                 return;
+            }
+
+            const newId = name.toLowerCase().replace(/\s+/g, '-');
+            
+            userCategories.push({
+                id: newId,
+                name: name,
+                color: color
+            });
+
+            nameInput.value = '';
+            renderCategoryList();
+            alertMessage('Категория добавлена в список. Не забудьте сохранить!', 'bg-indigo-500');
+        }
+        
+        // --- ФУНКЦИЯ ДЛЯ ИЗМЕНЕНИЯ РАЗМЕРА ЯЧЕЙКИ (ВЕРТИКАЛЬНО) ---
+        function changeCellSize(delta) {
+            const currentIndex = heightClasses.indexOf(currentCellHeightClass);
+            let newIndex = currentIndex + delta;
+
+            if (newIndex < 0) {
+                newIndex = 0;
+                alertMessage('Минимальная высота ячеек достигнута.', 'bg-gray-500');
+            } else if (newIndex >= heightClasses.length) {
+                newIndex = heightClasses.length - 1;
+                alertMessage('Максимальная высота ячеек достигнута.', 'bg-gray-500');
+            } else {
+                 alertMessage('Высота ячеек изменена.', 'bg-indigo-500');
+            }
+            
+            currentCellHeightClass = heightClasses[newIndex];
+            saveCellHeightToLocalStorage();
+            renderCalendar(currentYear, currentMonth);
+        }
+
+        // --- ФУНКЦИЯ ДЛЯ ИЗМЕНЕНИЯ ШИРИНЫ ПРИЛОЖЕНИЯ (ГОРИЗОНТАЛЬНО) ---
+        function toggleAppWidth() {
+            isMaximized = !isMaximized;
+            saveCalendarWidthToLocalStorage();
+            renderLayout();
+            alertMessage(isMaximized ? 'Приложение расширено на всю ширину экрана.' : 'Ширина приложения возвращена к стандартной.', 'bg-blue-500');
+        }
+        
+        // --- Рендер Макет (Применяет загруженное состояние ширины) ---
+        function renderLayout() {
+            const appWrapper = document.getElementById('main-app-wrapper');
+            const calendarContainer = document.getElementById('calendar-container');
+            const sidebarContainer = document.getElementById('sidebar-container');
+            const toggleBtn = document.getElementById('toggle-width-btn');
+
+            if (!appWrapper || !calendarContainer || !sidebarContainer || !toggleBtn) {
+                console.error('Ошибка рендера: один из элементов макета не найден.');
+                return;
+            }
+            
+            calendarContainer.className = 'lg:w-3/4 w-full bg-white p-4 sm:p-6 rounded-xl shadow-lg';
+            sidebarContainer.className = 'lg:w-1/4 w-full space-y-8';
+
+            if (isMaximized) {
+                appWrapper.className = 'mx-auto w-full max-w-none p-4 sm:p-8';
+                toggleBtn.innerHTML = '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V4m0 0h4M4 4l5 5m11-5v4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5v-4m0 0h-4m4 0l-5-5"></path></svg>';
+                toggleBtn.title = 'Сжать до стандартной ширины';
+            } else {
+                appWrapper.className = 'mx-auto max-w-7xl p-4 sm:p-8';
+                 toggleBtn.innerHTML = '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 15l-3-3m0 0l3-3m-3 3h8M3 12a9 9 0 1118 0a9 9 0 01-18 0z"></path></svg>';
+                toggleBtn.title = 'Расширить на всю ширину экрана';
+            }
+        }
+
+        // --- Рендер Календаря (Использует динамический класс высоты) ---
+        function renderCalendar(year, month) {
+            const calendarGrid = document.getElementById('calendar-grid');
+            if (!calendarGrid) return; // Защита, если элемент еще не загружен
+            
+            calendarGrid.innerHTML = '';
+            
+            const monthName = new Date(year, month).toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' });
+            document.getElementById('current-month-display').textContent = monthName.charAt(0).toUpperCase() + monthName.slice(1);
+
+            renderMonthYearSelects(year, month);
+            
+            const firstDayOfMonth = new Date(year, month, 1).getDay(); 
+            const daysInMonth = new Date(year, month + 1, 0).getDate();
+            const startDay = firstDayOfMonth === 0 ? 6 : firstDayOfMonth - 1; 
+
+            for (let i = 0; i < startDay; i++) {
+                calendarGrid.innerHTML += `<div class="p-2 border border-gray-100 bg-gray-50/50"></div>`;
+            }
+
+            for (let day = 1; day <= daysInMonth; day++) {
+                const date = new Date(year, month, day);
+                const dateString = getDateString(date);
+                const dayData = plansData[dateString];
+                
+                const today = new Date();
+                const todayString = getDateString(today);
+                const isToday = dateString === todayString;
+                
+                const dayClass = isToday ? 'ring-2 ring-indigo-500 ring-offset-2' : 'hover:bg-indigo-50';
+                
+                let totalGoals = 0;
+                let completedGoals = 0;
+                let eventsCount = 0;
+                let categoriesUsed = new Set();
+                let eventsHtml = '';
+                
+                if (dayData) {
+                    if (dayData.goals && dayData.goals.length > 0) {
+                        totalGoals = dayData.goals.length;
+                        dayData.goals.forEach(goal => {
+                            if (goal.isCompleted) completedGoals++;
+                            (goal.categories || []).forEach(catId => categoriesUsed.add(catId));
+                        });
+                    }
+                    if (dayData.events && dayData.events.length > 0) {
+                        eventsCount = dayData.events.length;
+                        
+                        const visibleEvents = dayData.events.slice(0, 3); 
+                        eventsHtml = visibleEvents.map(event => `
+                            <div title="${event.text}" class="mt-1 text-xs font-semibold truncate bg-indigo-100 text-indigo-800 rounded px-1.5 py-0.5 border border-indigo-200">
+                                ${event.text}
+                            </div>
+                        `).join('');
+                        
+                        if (eventsCount > 3) {
+                             eventsHtml += `<div class="mt-0.5 text-xs text-indigo-500 font-medium text-right">+${eventsCount - 3} еще</div>`;
+                        }
+                    }
+                }
+                
+                const goalsExist = totalGoals > 0;
+                const allCompleted = totalGoals > 0 && completedGoals === totalGoals;
+
+                let statusClass = 'bg-white';
+                if (goalsExist) {
+                    if (allCompleted) {
+                        statusClass = 'bg-green-100 border-green-300';
+                    } else if (completedGoals > 0 && completedGoals < totalGoals) {
+                        statusClass = 'bg-yellow-100 border-yellow-300';
+                    } else if (completedGoals === 0) {
+                        statusClass = 'bg-red-100 border-red-300';
+                    }
+                }
+
+                const categoryIcons = Array.from(categoriesUsed).map(id => {
+                    const cat = getCategoryById(id);
+                    return cat ? `<span title="${cat.name}" class="w-2 h-2 rounded-full ${cat.color} border border-white"></span>` : '';
+                }).join('');
+                
+                const goalsStatusText = goalsExist 
+                    ? `<div class="text-xs sm:text-sm font-extrabold text-gray-800">${completedGoals}/${totalGoals} Целей</div>`
+                    : `<div class="text-xs text-gray-400 mt-1">Нет целей</div>`;
+
+
+                calendarGrid.innerHTML += `
+                    <div data-date="${dateString}" 
+                         class="day-cell cursor-pointer p-1 sm:p-2 border border-gray-200 rounded-lg shadow-sm transition duration-150 ease-in-out ${dayClass} ${statusClass} ${currentCellHeightClass} max-h-64 overflow-hidden flex flex-col justify-between">
+                        
+                        <!-- Верхняя секция: Дата и Категории -->
+                        <div class="flex justify-between items-start mb-0.5">
+                            <div class="font-bold text-base sm:text-lg text-gray-800">${day}</div>
+                            <div class="flex flex-wrap gap-0.5 mt-0.5 max-w-[60%] justify-end">
+                                ${categoryIcons}
+                            </div>
+                        </div>
+
+                        <!-- Средняя секция: Статус целей (Компактный) -->
+                        ${goalsStatusText}
+
+                        <!-- Нижняя секция: Видимые мероприятия -->
+                        <div>
+                            ${eventsHtml}
+                        </div>
+                    </div>
+                `;
+            }
+
+            document.querySelectorAll('.day-cell').forEach(cell => {
+                cell.addEventListener('click', (e) => {
+                    const date = e.currentTarget.dataset.date;
+                    openGoalsModal(date);
+                });
+            });
+
+            updateSuccessCharacteristic();
+        }
+        
+        // --- Управление Календарём ---
+        function setupCalendar() {
+            const today = new Date();
+            currentYear = today.getFullYear();
+            currentMonth = today.getMonth();
+
+            document.getElementById('prev-month').addEventListener('click', () => changeMonth(-1));
+            document.getElementById('next-month').addEventListener('click', () => changeMonth(1));
+            document.getElementById('category-manager-btn').addEventListener('click', openCategoryModal);
+            
+            document.getElementById('increase-size-btn').addEventListener('click', () => changeCellSize(1));
+            document.getElementById('decrease-size-btn').addEventListener('click', () => changeCellSize(-1));
+            
+            document.getElementById('toggle-width-btn').addEventListener('click', toggleAppWidth);
+
+            renderCalendar(currentYear, currentMonth);
+        }
+
+        function renderMonthYearSelects(year, month) {
+            const monthSelect = document.getElementById('month-select');
+            const yearSelect = document.getElementById('year-select');
+
+            if (!monthSelect || !yearSelect) return;
+
+            monthSelect.innerHTML = [...Array(12).keys()].map(m => {
+                const date = new Date(year, m);
+                const monthName = date.toLocaleDateString('ru-RU', { month: 'long' });
+                return `<option value="${m}" ${m === month ? 'selected' : ''}>${monthName.charAt(0).toUpperCase() + monthName.slice(1)}</option>`;
+            }).join('');
+
+            const startYear = new Date().getFullYear() - 3;
+            const endYear = new Date().getFullYear() + 5;
+            yearSelect.innerHTML = '';
+            for (let y = startYear; y <= endYear; y++) {
+                yearSelect.innerHTML += `<option value="${y}" ${y === year ? 'selected' : ''}>${y}</option>`;
+            }
+
+            if (!monthSelect.dataset.listenerAdded) {
+                monthSelect.addEventListener('change', (e) => jumpToDate(currentYear, parseInt(e.target.value)));
+                yearSelect.addEventListener('change', (e) => jumpToDate(parseInt(e.target.value), currentMonth));
+                monthSelect.dataset.listenerAdded = 'true';
+            }
+        }
+        
+        function jumpToDate(year, month) {
+            currentYear = year;
+            currentMonth = month;
+            renderCalendar(currentYear, currentMonth);
+        }
+
+        function changeMonth(delta) {
+            currentMonth += delta;
+            if (currentMonth < 0) {
+                currentMonth = 11;
+                currentYear--;
+            } else if (currentMonth > 11) {
+                currentMonth = 0;
+                currentYear++;
+            }
+            renderCalendar(currentYear, currentMonth);
+        }
+
+        // --- Рендер списка мероприятий ---
+        function renderDailyEventsList(dateString) {
+            const events = plansData[dateString]?.events || [];
+            const listContainer = document.getElementById('daily-events-list');
+            
+            if (events.length === 0) {
+                 listContainer.innerHTML = '<p class="text-center text-gray-500 py-2 text-sm">На этот день мероприятий нет.</p>';
+                 return;
+            }
+            
+            listContainer.innerHTML = events.map(event => {
+                return `
+                    <div class="flex items-center justify-between p-2 text-sm border-b border-gray-100 bg-indigo-50/70 rounded-lg mb-1">
+                        <div class="flex items-center">
+                            <svg class="w-4 h-4 text-indigo-600 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path></svg>
+                            <p class="text-gray-800">${event.text}</p>
+                        </div>
+                        <button data-id="${event.id}" class="delete-event-btn p-1 text-red-500 hover:text-red-700 transition">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                        </button>
+                    </div>
+                `;
+            }).join('');
+            
+            listContainer.querySelectorAll('.delete-event-btn').forEach(btn => {
+                btn.addEventListener('click', (e) => deleteEvent(dateString, e.currentTarget.dataset.id));
+            });
+        }
+        
+        // --- Управление Модальным окном Целей и Мероприятий ---
+        function openGoalsModal(dateString) {
+            selectedDate = dateString;
+            
+            const [year, month, day] = dateString.split('-').map(Number);
+            const date = new Date(year, month - 1, day);
+            
+            document.getElementById('modal-title-date').textContent = date.toLocaleDateString('ru-RU', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+            
+            document.getElementById('new-goal-input').value = '';
+            document.getElementById('new-goal-category-container').innerHTML = '';
+            document.getElementById('new-event-input').value = '';
+            
+            renderDailyGoalsList(dateString);
+            renderDailyEventsList(dateString);
+            
+            const newGoalCategoryContainer = document.getElementById('new-goal-category-container');
+            newGoalCategoryContainer.innerHTML = userCategories.map(cat => {
+                return `
+                    <div class="flex items-center">
+                        <input id="new-cat-${cat.id}" type="checkbox" value="${cat.id}" class="new-goal-category-checkbox h-4 w-4 text-teal-600 border-gray-300 rounded focus:ring-teal-500">
+                        <label for="new-cat-${cat.id}" class="ml-2 text-sm text-gray-700">${cat.name}</label>
+                    </div>
+                `;
+            }).join('');
+            
+            loadWellbeingData(dateString);
+            
+            document.getElementById('goals-modal').classList.remove('hidden');
+        }
+
+        function closeModal() {
+            document.getElementById('goals-modal').classList.add('hidden');
+            selectedDate = null;
+        }
+
+        // --- Операции с LocalStorage: Цели ---
+        function renderDailyGoalsList(dateString) {
+            const goals = plansData[dateString]?.goals || [];
+            const listContainer = document.getElementById('daily-goals-list');
+            
+            if (goals.length === 0) {
+                 listContainer.innerHTML = '<p class="text-center text-gray-500 py-4 text-sm">На этот день цели не запланированы.</p>';
+                 return;
+            }
+            
+            listContainer.innerHTML = goals.map(goal => {
+                const completionClass = goal.isCompleted ? 'bg-green-50/70 line-through text-gray-500' : 'bg-white hover:bg-gray-50';
+                
+                const categoryIcons = (goal.categories || []).map(id => {
+                    const cat = getCategoryById(id);
+                    return cat ? `<span title="${cat.name}" class="w-2 h-2 rounded-full ${cat.color} border border-white mr-1"></span>` : '';
+                }).join('');
+
+                return `
+                    <div data-id="${goal.id}" class="flex items-start justify-between p-3 border-b border-gray-200 ${completionClass}">
+                        <div class="flex items-start flex-1 mr-4">
+                            <input type="checkbox" data-id="${goal.id}" 
+                                class="goal-completed-checkbox h-5 w-5 text-indigo-600 border-gray-300 rounded focus:ring-indigo-500 mt-1" 
+                                ${goal.isCompleted ? 'checked' : ''}>
+                            <div class="ml-3 text-sm flex flex-col">
+                                <p class="text-gray-900">${goal.text}</p>
+                                <div class="flex flex-wrap gap-1 mt-1">${categoryIcons}</div>
+                            </div>
+                        </div>
+                        <button data-id="${goal.id}" class="delete-goal-btn p-1 text-red-500 hover:text-red-700 transition">
+                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
+                        </button>
+                    </div>
+                `;
+            }).join('');
+            
+            listContainer.querySelectorAll('.delete-goal-btn').forEach(btn => {
+                btn.addEventListener('click', (e) => deleteGoal(dateString, e.currentTarget.dataset.id));
+            });
+            
+            listContainer.querySelectorAll('.goal-completed-checkbox').forEach(checkbox => {
+                checkbox.addEventListener('change', (e) => toggleGoalCompletion(dateString, e.target.dataset.id, e.target.checked));
+            });
+        }
+
+        function toggleGoalCompletion(date, goalId, isCompleted) {
+            if (!plansData[date] || !plansData[date].goals) return;
+            
+            const goalIndex = plansData[date].goals.findIndex(g => g.id === goalId);
+            if (goalIndex !== -1) {
+                plansData[date].goals[goalIndex].isCompleted = isCompleted;
+                savePlansToLocalStorage();
+                renderDailyGoalsList(date); 
+                alertMessage(isCompleted ? 'Цель отмечена как выполненая!' : 'Цель отмечена как невыполненая!', isCompleted ? 'bg-green-600' : 'bg-red-600');
+            }
+        }
+
+        function addGoal() {
+            if (!selectedDate) return;
+
+            const goalText = document.getElementById('new-goal-input').value.trim();
+            const date = selectedDate;
+            
+            const selectedCategories = Array.from(document.querySelectorAll('.new-goal-category-checkbox:checked'))
+                .map(checkbox => checkbox.value);
+
+            if (goalText === '') {
+                alertMessage('Введите текст новой цели!', 'bg-yellow-500');
+                return;
+            }
+            
+            if (selectedCategories.length === 0) {
+                 alertMessage('Выберите хотя бы одну категорию для цели!', 'bg-yellow-500');
+                 return;
+            }
+
+            if (!plansData[date]) {
+                plansData[date] = { goals: [], events: [] };
+            }
+            
+            const newGoal = {
+                id: generateUUID(),
+                text: goalText,
+                isCompleted: false,
+                categories: selectedCategories
+            };
+            
+            plansData[date].goals.push(newGoal);
+            
+            savePlansToLocalStorage();
+            
+            document.getElementById('new-goal-input').value = '';
+            document.querySelectorAll('.new-goal-category-checkbox:checked').forEach(c => c.checked = false);
+            
+            renderDailyGoalsList(date); 
+            alertMessage('Цель добавлена!', 'bg-indigo-500');
+        }
+
+        function deleteGoal(date, goalId) {
+            if (!plansData[date] || !plansData[date].goals) return;
+            
+            plansData[date].goals = plansData[date].goals.filter(g => g.id !== goalId);
+            
+            if (plansData[date].goals.length === 0 && (!plansData[date].events || plansData[date].events.length === 0)) {
+                delete plansData[date]; 
+            }
+            
+            savePlansToLocalStorage();
+            renderDailyGoalsList(date); 
+            alertMessage('Цель удалена!', 'bg-gray-500');
+        }
+        
+        // --- Операции с LocalStorage: Мероприятия ---
+
+        function addEvent() {
+            if (!selectedDate) return;
+            
+            const eventText = document.getElementById('new-event-input').value.trim();
+
+            if (eventText === '') {
+                 alertMessage('Введите текст мероприятия!', 'bg-yellow-500');
+                 return;
+            }
+
+            if (!plansData[selectedDate]) {
+                plansData[selectedDate] = { goals: [], events: [] };
+            }
+
+            const newEvent = {
+                id: generateUUID(),
+                text: eventText,
+            };
+
+            plansData[selectedDate].events.push(newEvent);
+            
+            savePlansToLocalStorage();
+            document.getElementById('new-event-input').value = '';
+            renderDailyEventsList(selectedDate);
+            alertMessage('Мероприятие добавлено!', 'bg-indigo-500');
+        }
+
+        function deleteEvent(date, eventId) {
+            if (!plansData[date] || !plansData[date].events) return;
+            
+            plansData[date].events = plansData[date].events.filter(e => e.id !== eventId);
+            
+            if (plansData[date].events.length === 0 && (!plansData[date].goals || plansData[date].goals.length === 0)) {
+                delete plansData[date]; 
+            }
+            
+            savePlansToLocalStorage();
+            renderDailyEventsList(date); 
+            alertMessage('Мероприятие удалено!', 'bg-gray-500');
+        }
+
+
+        // --- Логика Характеристики Успеха ---
+        function updateSuccessCharacteristic() {
+            const panel = document.getElementById('success-characteristic-panel');
+            if (!panel) return;
+            
+            let stats = {};
+
+            userCategories.forEach(cat => {
+                stats[cat.id] = { total: 0, completed: 0, name: cat.name, color: cat.color };
+            });
+
+            const dateStart = new Date(currentYear, currentMonth, 1);
+            const dateEnd = new Date(currentYear, currentMonth + 1, 0);
+            const startOfMonth = getDateString(dateStart);
+            const endOfMonth = getDateString(dateEnd);
+
+            let allPlansCount = 0;
+            let allCompletedCount = 0;
+
+            for (const dateString in plansData) {
+                if (dateString >= startOfMonth && dateString <= endOfMonth && plansData[dateString].goals) {
+                    plansData[dateString].goals.forEach(goal => {
+                        allPlansCount++;
+                        if (goal.isCompleted) {
+                            allCompletedCount++;
+                        }
+                        
+                        (goal.categories || []).forEach(categoryId => {
+                             if (stats[categoryId]) {
+                                stats[categoryId].total++;
+                                if (goal.isCompleted) {
+                                    stats[categoryId].completed++;
+                                }
+                             }
+                        });
+                    });
+                }
+            }
+
+            let overallSuccessRate = allPlansCount > 0 ? ((allCompletedCount / allPlansCount) * 100).toFixed(0) : 0;
+            
+            let htmlContent = `
+                <div class="flex justify-between items-center mb-4">
+                    <h3 class="text-xl font-semibold text-gray-800">Характеристика Успеха (Текущий Месяц)</h3>
+                    <button id="open-stats-modal-btn" class="px-3 py-1 bg-indigo-500 hover:bg-indigo-600 text-white rounded-lg text-sm font-medium transition flex items-center gap-2">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"></path></svg>
+                        Статистика
+                    </button>
+                </div>
+                <div class="mb-4 p-3 bg-blue-100 rounded-lg shadow-inner">
+                    <p class="text-sm font-medium text-blue-700">Общий Прогресс (Цели):</p>
+                    <div class="text-2xl font-extrabold text-blue-800">${overallSuccessRate}%</div>
+                </div>
+            `;
+            
+            htmlContent += '<div class="space-y-3">';
+            userCategories.forEach(cat => {
+                const stat = stats[cat.id];
+                if (!stat || stat.total === 0) return; 
+                
+                const rate = stat.total > 0 ? ((stat.completed / stat.total) * 100).toFixed(0) : 0;
+                const colorClass = stat.color.replace('-500', '-600');
+                const bgColorClass = stat.color.replace('-500', '-100');
+
+                htmlContent += `
+                    <div class="p-3 rounded-lg ${bgColorClass} shadow-md">
+                        <div class="flex justify-between items-center mb-1">
+                            <span class="font-semibold text-sm ${colorClass.replace('bg-', 'text-')}">${stat.name}</span>
+                            <span class="text-xs text-gray-600">${stat.completed}/${stat.total} целей</span>
+                        </div>
+                        <div class="w-full bg-gray-200 rounded-full h-2.5">
+                            <div class="h-2.5 rounded-full ${stat.color}" style="width: ${rate}%"></div>
+                        </div>
+                        <p class="text-right text-lg font-bold ${colorClass.replace('bg-', 'text-')} mt-1">${rate}%</p>
+                    </div>
+                `;
+            });
+            htmlContent += '</div>';
+
+            panel.innerHTML = htmlContent;
+            
+            document.getElementById('open-stats-modal-btn').addEventListener('click', openStatsModal);
+        }
+
+
+        // --- Вспомогательная функция для сообщений ---
+        function alertMessage(message, colorClass) {
+            const alertBox = document.getElementById('app-alert');
+            if (!alertBox) return;
+            
+            alertBox.textContent = message;
+            alertBox.className = `p-3 rounded-lg text-white font-bold fixed top-4 right-4 z-50 transition-transform transform ${colorClass}`;
+            
+            setTimeout(() => {
+                alertBox.className = 'p-3 rounded-lg text-white font-bold fixed top-4 right-4 z-50 transition-transform transform translate-x-full';
+            }, 3000);
+        }
+
+        // --- Установка слушателей для модальных окон и кнопок ---
+        function setupModalListeners() {
+            // Goal Modal Listeners
+            document.getElementById('add-goal-btn').addEventListener('click', addGoal);
+            document.getElementById('add-event-btn').addEventListener('click', addEvent); 
+            document.getElementById('close-goals-modal-btn').addEventListener('click', closeModal);
+            document.getElementById('goals-modal').addEventListener('click', (e) => {
+                if (e.target.id === 'goals-modal') {
+                    closeModal();
+                }
+            });
+            
+            // Wellbeing data listeners
+            document.getElementById('save-wellbeing-btn').addEventListener('click', saveWellbeingData);
+            document.getElementById('reset-wellbeing-btn').addEventListener('click', resetWellbeingData);
+
+            // Category Modal Listeners
+            document.getElementById('close-category-modal-btn').addEventListener('click', closeCategoryModal);
+            document.getElementById('category-manager-modal').addEventListener('click', (e) => {
+                if (e.target.id === 'category-manager-modal') {
+                    closeCategoryModal();
+                }
+            });
+            document.getElementById('add-new-category-btn').addEventListener('click', addNewCategory);
+            
+            document.getElementById('mobile-category-manager-btn').addEventListener('click', openCategoryModal);
+            
+            document.getElementById('save-categories-btn').addEventListener('click', () => {
+                saveCategoriesToLocalStorage();
+                alertMessage('Категории успешно сохранены!', 'bg-green-500');
+                closeCategoryModal();
+                renderCalendar(currentYear, currentMonth);
+            });
+            
+            // Mass Entry Modal Listeners
+            document.getElementById('open-mass-entry-btn').addEventListener('click', openMassEntryModal);
+            document.getElementById('apply-mass-entry-btn').addEventListener('click', () => processMassEntry('add'));
+            document.getElementById('delete-mass-entry-btn').addEventListener('click', () => processMassEntry('delete'));
+
+            document.getElementById('close-mass-entry-modal-btn').addEventListener('click', closeMassEntryModal);
+            document.getElementById('mass-entry-modal').addEventListener('click', (e) => {
+                if (e.target.id === 'mass-entry-modal') {
+                    closeMassEntryModal();
+                }
+            });
+            
+            // Stats Modal Listeners
+            document.getElementById('close-stats-modal-btn').addEventListener('click', closeStatsModal);
+            document.getElementById('stats-modal').addEventListener('click', (e) => {
+                if (e.target.id === 'stats-modal') {
+                    closeStatsModal();
+                }
+            });
+            
+            // Global Goals Listeners
+            document.getElementById('add-global-goal-btn').addEventListener('click', addGlobalGoal);
+
+            // Auth Modal Listeners
+            document.getElementById('open-auth-btn').addEventListener('click', openAuthModal);
+            document.getElementById('close-auth-modal-btn').addEventListener('click', closeAuthModal);
+            document.getElementById('auth-modal').addEventListener('click', (e) => {
+                if (e.target.id === 'auth-modal') {
+                    closeAuthModal();
+                }
+            });
+            document.getElementById('login-btn').addEventListener('click', handleLogin);
+            document.getElementById('register-btn').addEventListener('click', handleRegister);
+            document.getElementById('logout-btn').addEventListener('click', logoutUser);
+        }
+
+        // ==================== AUTH MODAL FUNCTIONS ====================
+        
+        function openAuthModal() {
+            document.getElementById('auth-modal').classList.remove('hidden');
+        }
+
+        function closeAuthModal() {
+            document.getElementById('auth-modal').classList.add('hidden');
+            document.getElementById('auth-email').value = '';
+            document.getElementById('auth-password').value = '';
+            document.getElementById('auth-message').textContent = '';
+            document.getElementById('auth-message').classList.add('hidden');
+        }
+
+        async function handleLogin() {
+            const email = document.getElementById('auth-email').value;
+            const password = document.getElementById('auth-password').value;
+            const messageBox = document.getElementById('auth-message');
+
+            if (!email || !password) {
+                messageBox.textContent = 'Введите email и пароль';
+                messageBox.classList.remove('hidden');
+                messageBox.className = 'text-red-700 bg-red-100 p-2 rounded mt-2';
+                return;
+            }
+
+            const success = await loginUser(email, password);
+            if (success) {
+                closeAuthModal();
+            } else {
+                messageBox.textContent = 'Ошибка входа. Проверьте email и пароль.';
+                messageBox.classList.remove('hidden');
+                messageBox.className = 'text-red-700 bg-red-100 p-2 rounded mt-2';
+            }
+        }
+
+        async function handleRegister() {
+            const email = document.getElementById('auth-email').value;
+            const password = document.getElementById('auth-password').value;
+            const messageBox = document.getElementById('auth-message');
+
+            if (!email || !password) {
+                messageBox.textContent = 'Введите email и пароль';
+                messageBox.classList.remove('hidden');
+                messageBox.className = 'text-red-700 bg-red-100 p-2 rounded mt-2';
+                return;
+            }
+
+            if (password.length < 6) {
+                messageBox.textContent = 'Пароль должен содержать минимум 6 символов';
+                messageBox.classList.remove('hidden');
+                messageBox.className = 'text-red-700 bg-red-100 p-2 rounded mt-2';
+                return;
+            }
+
+            const success = await registerUser(email, password);
+            if (success) {
+                closeAuthModal();
+            } else {
+                messageBox.textContent = 'Ошибка регистрации. Возможно, пользователь уже существует.';
+                messageBox.classList.remove('hidden');
+                messageBox.className = 'text-red-700 bg-red-100 p-2 rounded mt-2';
+            }
+        }
+
+        // --- НОВЫЙ БЛОК: Функции для блока сегодняшнего дня ---
+        function renderTodayBlock() {
+            const today = new Date();
+            const todayString = getDateString(today);
+            const todayBlock = document.getElementById('today-block');
+            if (!todayBlock) return;
+            
+            const [year, month, day] = todayString.split('-').map(Number);
+            const date = new Date(year, month - 1, day);
+            const formattedDate = date.toLocaleDateString('ru-RU', { 
+                weekday: 'long', 
+                year: 'numeric', 
+                month: 'long', 
+                day: 'numeric' 
+            });
+            
+            const dayData = plansData[todayString] || { goals: [], events: [] };
+            
+            let totalGoals = dayData.goals.length;
+            let completedGoals = dayData.goals.filter(g => g.isCompleted).length;
+            let eventsCount = dayData.events.length;
+            
+            let statusColor = 'bg-gray-100';
+            let statusText = 'Нет целей';
+            
+            if (totalGoals > 0) {
+                if (completedGoals === totalGoals) {
+                    statusColor = 'bg-green-100 border-green-300';
+                    statusText = 'Все цели выполнены!';
+                } else if (completedGoals > 0) {
+                    statusColor = 'bg-yellow-100 border-yellow-300';
+                    statusText = `${completedGoals}/${totalGoals} целей выполнено`;
+                } else {
+                    statusColor = 'bg-red-100 border-red-300';
+                    statusText = 'Цели не выполнены';
+                }
+            }
+            
+            todayBlock.innerHTML = `
+                <div class="p-4 sm:p-6 ${statusColor} border-2 rounded-xl shadow-lg mb-6">
+                    <div class="flex flex-col md:flex-row md:justify-between md:items-start gap-4">
+                        <div class="flex-1">
+                            <h3 class="text-xl sm:text-2xl font-bold text-gray-800 mb-2">Сегодня: ${formattedDate}</h3>
+                            <div class="flex flex-wrap gap-2 mb-4">
+                                <span class="px-3 py-1 bg-indigo-100 text-indigo-800 rounded-full text-sm font-medium">
+                                    ${totalGoals} целей
+                                </span>
+                                <span class="px-3 py-1 bg-purple-100 text-purple-800 rounded-full text-sm font-medium">
+                                    ${eventsCount} мероприятий
+                                </span>
+                                <span class="px-3 py-1 ${statusColor.replace('bg-', 'text-').replace('100', '800')} rounded-full text-sm font-medium border">
+                                    ${statusText}
+                                </span>
+                            </div>
+                        </div>
+                        <div class="flex gap-2">
+                            <button id="today-add-goal-btn" class="px-4 py-2 bg-teal-500 hover:bg-teal-600 text-white rounded-lg font-medium transition flex items-center gap-2">
+                                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"></path></svg>
+                                Цель
+                            </button>
+                            <button id="today-add-event-btn" class="px-4 py-2 bg-indigo-500 hover:bg-indigo-600 text-white rounded-lg font-medium transition flex items-center gap-2">
+                                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path></svg>
+                                Событие
+                            </button>
+                        </div>
+                    </div>
+                    
+                    <div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <!-- Цели -->
+                        <div class="bg-white p-4 rounded-lg border border-gray-200">
+                            <h4 class="text-lg font-semibold mb-3 text-gray-800 flex items-center gap-2">
+                                <svg class="w-5 h-5 text-teal-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+                                Цели на сегодня
+                            </h4>
+                            <div id="today-goals-list" class="max-h-60 overflow-y-auto space-y-2">
+                                ${renderTodayGoalsList(todayString)}
+                            </div>
+                            <div id="today-add-goal-form" class="mt-4 hidden">
+                                <div class="space-y-3">
+                                    <textarea id="today-new-goal-input" rows="2" placeholder="Текст новой цели" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-teal-500 focus:border-teal-500 resize-none text-sm"></textarea>
+                                    <div>
+                                        <label class="block text-sm font-medium text-gray-700 mb-2">Категории</label>
+                                        <div id="today-goal-category-container" class="flex flex-wrap gap-x-4 gap-y-2 p-3 border border-gray-300 rounded-lg max-h-24 overflow-y-auto">
+                                            ${renderTodayCategoryCheckboxes()}
+                                        </div>
+                                    </div>
+                                    <div class="flex gap-2">
+                                        <button id="today-confirm-add-goal-btn" class="flex-1 py-2 bg-teal-500 hover:bg-teal-600 text-white rounded-lg font-medium transition">
+                                            Добавить
+                                        </button>
+                                        <button id="today-cancel-add-goal-btn" class="px-4 py-2 bg-gray-300 hover:bg-gray-400 text-gray-800 rounded-lg font-medium transition">
+                                            Отмена
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <!-- Мероприятия -->
+                        <div class="bg-white p-4 rounded-lg border border-gray-200">
+                            <h4 class="text-lg font-semibold mb-3 text-gray-800 flex items-center gap-2">
+                                <svg class="w-5 h-5 text-indigo-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path></svg>
+                                Мероприятия
+                            </h4>
+                            <div id="today-events-list" class="max-h-60 overflow-y-auto space-y-2">
+                                ${renderTodayEventsList(todayString)}
+                            </div>
+                            <div id="today-add-event-form" class="mt-4 hidden">
+                                <div class="space-y-3">
+                                    <input type="text" id="today-new-event-input" placeholder="Текст мероприятия" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500 text-sm">
+                                    <div class="flex gap-2">
+                                        <button id="today-confirm-add-event-btn" class="flex-1 py-2 bg-indigo-500 hover:bg-indigo-600 text-white rounded-lg font-medium transition">
+                                            Добавить
+                                        </button>
+                                        <button id="today-cancel-add-event-btn" class="px-4 py-2 bg-gray-300 hover:bg-gray-400 text-gray-800 rounded-lg font-medium transition">
+                                            Отмена
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
+            
+            setupTodayBlockListeners(todayString);
+        }
+        
+        function renderTodayGoalsList(dateString) {
+            const goals = plansData[dateString]?.goals || [];
+            
+            if (goals.length === 0) {
+                return '<p class="text-center text-gray-500 py-4 text-sm">Целей на сегодня нет</p>';
+            }
+            
+            return goals.map(goal => {
+                const completionClass = goal.isCompleted ? 'line-through text-gray-500' : 'text-gray-800';
+                const categoryIcons = (goal.categories || []).map(id => {
+                    const cat = getCategoryById(id);
+                    return cat ? `<span title="${cat.name}" class="w-2 h-2 rounded-full ${cat.color} border border-white"></span>` : '';
+                }).join('');
+                
+                return `
+                    <div class="flex items-center justify-between p-3 bg-gray-50 rounded-lg border border-gray-200">
+                        <div class="flex items-center gap-3">
+                            <input type="checkbox" data-id="${goal.id}" 
+                                class="today-goal-checkbox h-5 w-5 text-teal-600 border-gray-300 rounded focus:ring-teal-500" 
+                                ${goal.isCompleted ? 'checked' : ''}>
+                            <div class="flex-1">
+                                <p class="${completionClass} font-medium">${goal.text}</p>
+                                <div class="flex flex-wrap gap-1 mt-1">${categoryIcons}</div>
+                            </div>
+                        </div>
+                        <button data-id="${goal.id}" class="today-delete-goal-btn p-1 text-red-500 hover:text-red-700 transition">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                        </button>
+                    </div>
+                `;
+            }).join('');
+        }
+        
+        function renderTodayEventsList(dateString) {
+            const events = plansData[dateString]?.events || [];
+            
+            if (events.length === 0) {
+                return '<p class="text-center text-gray-500 py-4 text-sm">Мероприятий на сегодня нет</p>';
+            }
+            
+            return events.map(event => {
+                return `
+                    <div class="flex items-center justify-between p-3 bg-indigo-50 rounded-lg border border-indigo-200">
+                        <div class="flex items-center gap-2">
+                            <svg class="w-4 h-4 text-indigo-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path></svg>
+                            <p class="text-gray-800">${event.text}</p>
+                        </div>
+                        <button data-id="${event.id}" class="today-delete-event-btn p-1 text-red-500 hover:text-red-700 transition">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                        </button>
+                    </div>
+                `;
+            }).join('');
+        }
+        
+        function renderTodayCategoryCheckboxes() {
+            return userCategories.map(cat => {
+                return `
+                    <div class="flex items-center">
+                        <input id="today-cat-${cat.id}" type="checkbox" value="${cat.id}" class="today-category-checkbox h-4 w-4 text-teal-600 border-gray-300 rounded focus:ring-teal-500">
+                        <label for="today-cat-${cat.id}" class="ml-2 text-sm text-gray-700">${cat.name}</label>
+                    </div>
+                `;
+            }).join('');
+        }
+        
+        function setupTodayBlockListeners(todayString) {
+            document.getElementById('today-add-goal-btn').addEventListener('click', () => {
+                document.getElementById('today-add-goal-form').classList.remove('hidden');
+                document.getElementById('today-add-goal-btn').classList.add('hidden');
+            });
+            
+            document.getElementById('today-cancel-add-goal-btn').addEventListener('click', () => {
+                document.getElementById('today-add-goal-form').classList.add('hidden');
+                document.getElementById('today-add-goal-btn').classList.remove('hidden');
+                document.getElementById('today-new-goal-input').value = '';
+                document.querySelectorAll('.today-category-checkbox:checked').forEach(c => c.checked = false);
+            });
+            
+            document.getElementById('today-confirm-add-goal-btn').addEventListener('click', () => {
+                const goalText = document.getElementById('today-new-goal-input').value.trim();
+                const selectedCategories = Array.from(document.querySelectorAll('.today-category-checkbox:checked'))
+                    .map(checkbox => checkbox.value);
+                
+                if (!goalText) {
+                    alertMessage('Введите текст цели!', 'bg-yellow-500');
+                    return;
+                }
+                
+                if (selectedCategories.length === 0) {
+                    alertMessage('Выберите хотя бы одну категорию!', 'bg-yellow-500');
+                    return;
+                }
+                
+                if (!plansData[todayString]) {
+                    plansData[todayString] = { goals: [], events: [] };
+                }
+                
+                const newGoal = {
+                    id: generateUUID(),
+                    text: goalText,
+                    isCompleted: false,
+                    categories: selectedCategories
+                };
+                
+                plansData[todayString].goals.push(newGoal);
+                savePlansToLocalStorage();
+                
+                document.getElementById('today-new-goal-input').value = '';
+                document.querySelectorAll('.today-category-checkbox:checked').forEach(c => c.checked = false);
+                document.getElementById('today-add-goal-form').classList.add('hidden');
+                document.getElementById('today-add-goal-btn').classList.remove('hidden');
+                
+                renderTodayBlock();
+                alertMessage('Цель добавлена!', 'bg-teal-500');
+            });
+            
+            document.getElementById('today-add-event-btn').addEventListener('click', () => {
+                document.getElementById('today-add-event-form').classList.remove('hidden');
+                document.getElementById('today-add-event-btn').classList.add('hidden');
+            });
+            
+            document.getElementById('today-cancel-add-event-btn').addEventListener('click', () => {
+                document.getElementById('today-add-event-form').classList.add('hidden');
+                document.getElementById('today-add-event-btn').classList.remove('hidden');
+                document.getElementById('today-new-event-input').value = '';
+            });
+            
+            document.getElementById('today-confirm-add-event-btn').addEventListener('click', () => {
+                const eventText = document.getElementById('today-new-event-input').value.trim();
+                
+                if (!eventText) {
+                    alertMessage('Введите текст мероприятия!', 'bg-yellow-500');
+                    return;
+                }
+                
+                if (!plansData[todayString]) {
+                    plansData[todayString] = { goals: [], events: [] };
+                }
+                
+                const newEvent = {
+                    id: generateUUID(),
+                    text: eventText
+                };
+                
+                plansData[todayString].events.push(newEvent);
+                savePlansToLocalStorage();
+                
+                document.getElementById('today-new-event-input').value = '';
+                document.getElementById('today-add-event-form').classList.add('hidden');
+                document.getElementById('today-add-event-btn').classList.remove('hidden');
+                
+                renderTodayBlock();
+                alertMessage('Мероприятие добавлено!', 'bg-indigo-500');
+            });
+            
+            document.querySelectorAll('.today-goal-checkbox').forEach(checkbox => {
+                checkbox.addEventListener('change', (e) => {
+                    const goalId = e.target.dataset.id;
+                    const isCompleted = e.target.checked;
+                    
+                    const goalIndex = plansData[todayString].goals.findIndex(g => g.id === goalId);
+                    if (goalIndex !== -1) {
+                        plansData[todayString].goals[goalIndex].isCompleted = isCompleted;
+                        savePlansToLocalStorage();
+                        renderTodayBlock();
+                        alertMessage(isCompleted ? 'Цель выполнена!' : 'Цель не выполнена', isCompleted ? 'bg-green-500' : 'bg-yellow-500');
+                    }
+                });
+            });
+            
+            document.querySelectorAll('.today-delete-goal-btn').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    const goalId = e.currentTarget.dataset.id;
+                    plansData[todayString].goals = plansData[todayString].goals.filter(g => g.id !== goalId);
+                    
+                    if (plansData[todayString].goals.length === 0 && plansData[todayString].events.length === 0) {
+                        delete plansData[todayString];
+                    }
+                    
+                    savePlansToLocalStorage();
+                    renderTodayBlock();
+                    alertMessage('Цель удалена!', 'bg-gray-500');
+                });
+            });
+            
+            document.querySelectorAll('.today-delete-event-btn').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    const eventId = e.currentTarget.dataset.id;
+                    plansData[todayString].events = plansData[todayString].events.filter(e => e.id !== eventId);
+                    
+                    if (plansData[todayString].events.length === 0 && plansData[todayString].goals.length === 0) {
+                        delete plansData[todayString];
+                    }
+                    
+                    savePlansToLocalStorage();
+                    renderTodayBlock();
+                    alertMessage('Мероприятие удалено!', 'bg-gray-500');
+                });
+            });
+        }
+
+        // --- НОВЫЙ БЛОК: Глобальные цели (не привязанные к датам) ---
+        function renderGlobalGoals() {
+            const container = document.getElementById('global-goals-list');
+            if (!container) return;
+            
+            if (globalGoals.length === 0) {
+                container.innerHTML = `
+                    <div class="text-center py-4 text-gray-500">
+                        <p>Глобальных целей пока нет</p>
+                    </div>
+                `;
+                return;
+            }
+            
+            container.innerHTML = globalGoals.map(goal => {
+                const completionClass = goal.isCompleted ? 'line-through text-gray-500' : 'text-gray-800';
+                
+                return `
+                    <div class="flex items-center justify-between p-3 bg-white border border-gray-200 rounded-lg mb-2">
+                        <div class="flex items-center gap-3">
+                            <input type="checkbox" data-id="${goal.id}" 
+                                class="global-goal-checkbox h-5 w-5 text-teal-600 border-gray-300 rounded focus:ring-teal-500" 
+                                ${goal.isCompleted ? 'checked' : ''}>
+                            <div class="flex-1">
+                                <p class="${completionClass} font-medium">${goal.text}</p>
+                            </div>
+                        </div>
+                        <button data-id="${goal.id}" class="delete-global-goal-btn p-1 text-red-500 hover:text-red-700 transition">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                        </button>
+                    </div>
+                `;
+            }).join('');
+            
+            container.querySelectorAll('.global-goal-checkbox').forEach(checkbox => {
+                checkbox.addEventListener('change', (e) => {
+                    const goalId = e.target.dataset.id;
+                    const isCompleted = e.target.checked;
+                    
+                    const goalIndex = globalGoals.findIndex(g => g.id === goalId);
+                    if (goalIndex !== -1) {
+                        globalGoals[goalIndex].isCompleted = isCompleted;
+                        saveGlobalGoalsToLocalStorage();
+                        renderGlobalGoals();
+                        alertMessage(isCompleted ? 'Глобальная цель выполнена!' : 'Глобальная цель не выполнена', isCompleted ? 'bg-green-500' : 'bg-yellow-500');
+                    }
+                });
+            });
+            
+            container.querySelectorAll('.delete-global-goal-btn').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    const goalId = e.currentTarget.dataset.id;
+                    globalGoals = globalGoals.filter(g => g.id !== goalId);
+                    saveGlobalGoalsToLocalStorage();
+                    renderGlobalGoals();
+                    alertMessage('Глобальная цель удалена!', 'bg-gray-500');
+                });
+            });
+        }
+        
+        function addGlobalGoal() {
+            const goalText = document.getElementById('new-global-goal-input').value.trim();
+            
+            if (!goalText) {
+                alertMessage('Введите текст глобальной цели!', 'bg-yellow-500');
+                return;
+            }
+            
+            const newGoal = {
+                id: generateUUID(),
+                text: goalText,
+                isCompleted: false
+            };
+            
+            globalGoals.push(newGoal);
+            saveGlobalGoalsToLocalStorage();
+            
+            document.getElementById('new-global-goal-input').value = '';
+            
+            alertMessage('Глобальная цель добавлена!', 'bg-indigo-500');
+        }
+
+        // --- НОВЫЙ БЛОК: Данные о самочувствии ---
+        function loadWellbeingData(dateString) {
+            const data = wellbeingData[dateString] || { sleepHours: '', mood: '3', productivity: '3' };
+            
+            document.getElementById('sleep-hours').value = data.sleepHours;
+            document.getElementById('mood-rating').value = data.mood;
+            document.getElementById('productivity-rating').value = data.productivity;
+            
+            updateRatingDisplay('mood-rating', 'mood-display');
+            updateRatingDisplay('productivity-rating', 'productivity-display');
+        }
+        
+        function saveWellbeingData() {
+            if (!selectedDate) return;
+            
+            const sleepHours = document.getElementById('sleep-hours').value;
+            const mood = document.getElementById('mood-rating').value;
+            const productivity = document.getElementById('productivity-rating').value;
+            
+            wellbeingData[selectedDate] = {
+                sleepHours: sleepHours,
+                mood: mood,
+                productivity: productivity
+            };
+            
+            saveWellbeingToLocalStorage();
+            alertMessage('Данные о самочувствии сохранены!', 'bg-teal-500');
+        }
+
+        function resetWellbeingData() {
+            if (!selectedDate) return;
+            
+            delete wellbeingData[selectedDate];
+            saveWellbeingToLocalStorage();
+            loadWellbeingData(selectedDate);
+            alertMessage('Данные о самочувствии сброшены!', 'bg-red-500');
+        }
+        
+        function updateRatingDisplay(sliderId, displayId) {
+            const slider = document.getElementById(sliderId);
+            const display = document.getElementById(displayId);
+            
+            if (slider && display) {
+                const value = parseInt(slider.value);
+                let text = '';
+                let color = '';
+                
+                if (value === 1) {
+                    text = 'Очень плохо';
+                    color = 'text-red-600';
+                } else if (value === 2) {
+                    text = 'Плохо';
+                    color = 'text-orange-600';
+                } else if (value === 3) {
+                    text = 'Нормально';
+                    color = 'text-yellow-600';
+                } else if (value === 4) {
+                    text = 'Хорошо';
+                    color = 'text-lime-600';
+                } else if (value === 5) {
+                    text = 'Отлично';
+                    color = 'text-green-600';
+                }
+                
+                display.textContent = text;
+                display.className = `font-medium ${color}`;
+            }
+        }
+
+        // --- НОВЫЙ БЛОК: Графики статистики ---
+        function renderStatsCharts() {
+            const sleepData = [];
+            const moodData = [];
+            const productivityData = [];
+            const dates = [];
+            
+            const sortedDates = Object.keys(wellbeingData).sort();
+            
+            sortedDates.forEach(date => {
+                const data = wellbeingData[date];
+                if (data.sleepHours && data.mood && data.productivity) {
+                    dates.push(date);
+                    sleepData.push(parseFloat(data.sleepHours));
+                    moodData.push(parseInt(data.mood));
+                    productivityData.push(parseInt(data.productivity));
+                }
+            });
+            
+            const moodCtx = document.getElementById('sleep-mood-chart').getContext('2d');
+            
+            if (window.moodChart) {
+                window.moodChart.destroy();
+            }
+            
+            const moodTrend = calculateTrendLine(sleepData, moodData);
+            
+            window.moodChart = new Chart(moodCtx, {
+                type: 'scatter',
+                data: {
+                    datasets: [
+                        {
+                            label: 'Сон и настроение',
+                            data: sleepData.map((sleep, index) => ({
+                                x: sleep,
+                                y: moodData[index]
+                            })),
+                            backgroundColor: 'rgba(79, 70, 229, 0.7)',
+                            borderColor: 'rgba(79, 70, 229, 1)',
+                            borderWidth: 1
+                        },
+                        {
+                            label: 'Тренд',
+                            data: moodTrend,
+                            type: 'line',
+                            backgroundColor: 'rgba(239, 68, 68, 0.1)',
+                            borderColor: 'rgba(239, 68, 68, 0.8)',
+                            borderWidth: 2,
+                            pointRadius: 0,
+                            fill: false,
+                            tension: 0.4
+                        }
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    plugins: {
+                        title: {
+                            display: true,
+                            text: 'Корреляция сна и настроения',
+                            font: {
+                                size: 16
+                            }
+                        },
+                        tooltip: {
+                            callbacks: {
+                                label: function(context) {
+                                    if (context.datasetIndex === 0) {
+                                        const index = context.dataIndex;
+                                        return `Сон: ${sleepData[index]}ч, Настроение: ${moodData[index]}/5`;
+                                    }
+                                    return null;
+                                }
+                            }
+                        }
+                    },
+                    scales: {
+                        x: {
+                            title: {
+                                display: true,
+                                text: 'Часы сна'
+                            },
+                            min: 0,
+                            max: 12
+                        },
+                        y: {
+                            title: {
+                                display: true,
+                                text: 'Настроение (1-5)'
+                            },
+                            min: 1,
+                            max: 5,
+                            ticks: {
+                                stepSize: 1
+                            }
+                        }
+                    }
+                }
+            });
+            
+            const productivityCtx = document.getElementById('sleep-productivity-chart').getContext('2d');
+            
+            if (window.productivityChart) {
+                window.productivityChart.destroy();
+            }
+            
+            const productivityTrend = calculateTrendLine(sleepData, productivityData);
+            
+            window.productivityChart = new Chart(productivityCtx, {
+                type: 'scatter',
+                data: {
+                    datasets: [
+                        {
+                            label: 'Сон и продуктивность',
+                            data: sleepData.map((sleep, index) => ({
+                                x: sleep,
+                                y: productivityData[index]
+                            })),
+                            backgroundColor: 'rgba(16, 185, 129, 0.7)',
+                            borderColor: 'rgba(16, 185, 129, 1)',
+                            borderWidth: 1
+                        },
+                        {
+                            label: 'Тренд',
+                            data: productivityTrend,
+                            type: 'line',
+                            backgroundColor: 'rgba(239, 68, 68, 0.1)',
+                            borderColor: 'rgba(239, 68, 68, 0.8)',
+                            borderWidth: 2,
+                            pointRadius: 0,
+                            fill: false,
+                            tension: 0.4
+                        }
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    plugins: {
+                        title: {
+                            display: true,
+                            text: 'Корреляция сна и продуктивности',
+                            font: {
+                                size: 16
+                            }
+                        },
+                        tooltip: {
+                            callbacks: {
+                                label: function(context) {
+                                    if (context.datasetIndex === 0) {
+                                        const index = context.dataIndex;
+                                        return `Сон: ${sleepData[index]}ч, Продуктивность: ${productivityData[index]}/5`;
+                                    }
+                                    return null;
+                                }
+                            }
+                        }
+                    },
+                    scales: {
+                        x: {
+                            title: {
+                                display: true,
+                                text: 'Часы сна'
+                            },
+                            min: 0,
+                            max: 12
+                        },
+                        y: {
+                            title: {
+                                display: true,
+                                text: 'Продуктивность (1-5)'
+                            },
+                            min: 1,
+                            max: 5,
+                            ticks: {
+                                stepSize: 1
+                            }
+                        }
+                    }
+                }
+            });
+            
+            updateCorrelationStats(sleepData, moodData, productivityData);
+        }
+
+        function calculateTrendLine(xData, yData) {
+            if (xData.length < 2) return [];
+            
+            const n = xData.length;
+            let sumX = 0, sumY = 0, sumXY = 0, sumX2 = 0;
+            
+            for (let i = 0; i < n; i++) {
+                sumX += xData[i];
+                sumY += yData[i];
+                sumXY += xData[i] * yData[i];
+                sumX2 += xData[i] * xData[i];
+            }
+            
+            const slope = (n * sumXY - sumX * sumY) / (n * sumX2 - sumX * sumX);
+            const intercept = (sumY - slope * sumX) / n;
+            
+            const minX = Math.min(...xData);
+            const maxX = Math.max(...xData);
+            
+            return [
+                { x: minX, y: slope * minX + intercept },
+                { x: maxX, y: slope * maxX + intercept }
+            ];
+        }
+        
+        function updateCorrelationStats(sleepData, moodData, productivityData) {
+            const statsContainer = document.getElementById('correlation-stats');
+            if (!statsContainer) return;
+
+            if (sleepData.length < 2) {
+                statsContainer.innerHTML = `
+                    <p class="text-center text-gray-500 py-4">Недостаточно данных для анализа корреляции. Нужно как минимум 2 дня с заполненными данными.</p>
+                `;
+                return;
+            }
+            
+            const moodCorrelation = calculateCorrelation(sleepData, moodData);
+            const productivityCorrelation = calculateCorrelation(sleepData, productivityData);
+            
+            statsContainer.innerHTML = `
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div class="p-4 bg-indigo-50 rounded-lg">
+                        <h4 class="font-semibold text-indigo-700 mb-2">Корреляция сна и настроения</h4>
+                        <p class="text-2xl font-bold ${moodCorrelation > 0 ? 'text-green-600' : moodCorrelation < 0 ? 'text-red-600' : 'text-gray-600'}">
+                            ${moodCorrelation.toFixed(2)}
+                        </p>
+                        <p class="text-sm text-gray-600 mt-1">${getCorrelationInterpretation(moodCorrelation)}</p>
+                    </div>
+                    <div class="p-4 bg-teal-50 rounded-lg">
+                        <h4 class="font-semibold text-teal-700 mb-2">Корреляция сна и продуктивности</h4>
+                        <p class="text-2xl font-bold ${productivityCorrelation > 0 ? 'text-green-600' : productivityCorrelation < 0 ? 'text-red-600' : 'text-gray-600'}">
+                            ${productivityCorrelation.toFixed(2)}
+                        </p>
+                        <p class="text-sm text-gray-600 mt-1">${getCorrelationInterpretation(productivityCorrelation)}</p>
+                    </div>
+                </div>
+                <p class="text-xs text-gray-500 mt-4 text-center">
+                    Корреляция измеряется от -1 (сильная отрицательная) до +1 (сильная положительная). 0 означает отсутствие корреляции.
+                </p>
+            `;
+        }
+        
+        function calculateCorrelation(x, y) {
+            const n = x.length;
+            let sumX = 0, sumY = 0, sumXY = 0, sumX2 = 0, sumY2 = 0;
+            
+            for (let i = 0; i < n; i++) {
+                sumX += x[i];
+                sumY += y[i];
+                sumXY += x[i] * y[i];
+                sumX2 += x[i] * x[i];
+                sumY2 += y[i] * y[i];
+            }
+            
+            const numerator = n * sumXY - sumX * sumY;
+            const denominator = Math.sqrt((n * sumX2 - sumX * sumX) * (n * sumY2 - sumY * sumY));
+            
+            return denominator === 0 ? 0 : numerator / denominator;
+        }
+        
+        function getCorrelationInterpretation(correlation) {
+            const absCorrelation = Math.abs(correlation);
+            
+            if (absCorrelation < 0.1) return 'Нет корреляции';
+            if (absCorrelation < 0.3) return 'Слабая корреляция';
+            if (absCorrelation < 0.5) return 'Умеренная корреляция';
+            if (absCorrelation < 0.7) return 'Заметная корреляция';
+            if (absCorrelation < 0.9) return 'Сильная корреляция';
+            return 'Очень сильная корреляция';
+        }
+
+        // --- Запуск приложения ---
+        window.onload = initializeApp;
+
+    </script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            overflow-x: hidden;
+            min-height: 100vh;
+        }
+
+        .day-header {
+            font-weight: 600;
+            color: #4b5563; 
+        }
+
+        .modal-bg {
+            background-color: rgba(0, 0, 0, 0.4);
+        }
+        
+        #global-goals-notepad {
+             resize: vertical;
+             min-height: 200px;
+        }
+        
+        .h-28, .h-32, .h-40, .h-48, .h-56, .h-64 {
+             min-height: 7rem;
+             max-height: 16rem;
+        }
+        
+    </style>
+</head>
+<body class="bg-gray-50 min-h-screen font-sans">
+
+    <!-- Сообщение об ошибке/успехе -->
+    <div id="app-alert" class="p-3 rounded-lg text-white font-bold fixed top-4 right-4 z-50 transition-transform transform translate-x-full"></div>
+
+    <!-- Основной контейнер, чья ширина будет переключаться между max-w-7xl и w-full -->
+    <div id="main-app-wrapper" class="mx-auto max-w-7xl p-4 sm:p-8">
+        <header class="mb-8 p-4 bg-white rounded-xl shadow-lg">
+            <div class="flex justify-between items-center">
+                <div>
+                    <h1 class="text-2xl sm:text-3xl font-extrabold text-indigo-700">🎯 Ваш Личный Трекер Целей</h1>
+                    <div class="flex items-center gap-2 mt-1">
+                        <!-- Сообщение будет меняться в setupAuthUI -->
+                        <p class="text-sm text-red-500">Сохранение данных происходит локально в браузере (LocalStorage).</p>
+                        <span id="sync-status" class="text-xs text-gray-500">Синхронизация: ВЫКЛ (офлайн)</span>
+                    </div>
+                </div>
+                <div class="flex items-center gap-4">
+                    <!-- Информация о пользователе -->
+                    <div id="user-info" class="hidden">
+                        <span id="user-email" class="text-sm text-gray-600"></span>
+                        <button id="logout-btn" class="ml-2 px-3 py-1 bg-red-500 hover:bg-red-600 text-white rounded text-sm">Выйти</button>
+                    </div>
+                    
+                    <!-- Кнопка входа/регистрации -->
+                    <div id="auth-section">
+                        <button id="open-auth-btn" class="px-4 py-2 bg-indigo-500 hover:bg-indigo-600 text-white rounded-lg font-medium">
+                            Войти / Зарегистрироваться
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </header>
+
+        <div id="main-content-flex" class="flex flex-col lg:flex-row gap-8">
+            
+            <!-- Основной Контент: Календарь (75% ширины) -->
+            <div id="calendar-container" class="lg:w-3/4 w-full bg-white p-4 sm:p-6 rounded-xl shadow-lg">
+                <!-- НОВЫЙ БЛОК: Блок сегодняшнего дня -->
+                <div id="today-block">
+                    <!-- Содержимое будет сгенерировано JavaScript -->
+                </div>
+                
+                <div class="flex justify-between items-center mb-6 flex-wrap gap-3">
+                    <div class="flex items-center space-x-2">
+                        <button id="prev-month" class="p-2 rounded-full bg-indigo-100 text-indigo-700 hover:bg-indigo-200 transition">
+                            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"></path></svg>
+                        </button>
+                        
+                        <div class="flex items-center space-x-2">
+                            <select id="month-select" class="p-2 border border-gray-300 rounded-lg text-lg font-bold text-gray-800"></select>
+                            <select id="year-select" class="p-2 border border-gray-300 rounded-lg text-lg font-bold text-gray-800"></select>
+                        </div>
+
+                        <button id="next-month" class="p-2 rounded-full bg-indigo-100 text-indigo-700 hover:bg-indigo-200 transition">
+                            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path></svg>
+                        </button>
+                    </div>
+
+                    <!-- Элементы управления размером ячейки (Вертикаль) и шириной (Горизонталь) -->
+                    <div class="flex items-center space-x-1 sm:space-x-3">
+                        <!-- Кнопка Массового Ввода (НОВАЯ) -->
+                        <button id="open-mass-entry-btn" class="py-2 px-3 bg-fuchsia-600 hover:bg-fuchsia-700 text-white rounded-lg text-sm font-medium shadow-md transition flex items-center space-x-1" title="Добавить или удалить задачи сразу в нескольких днях">
+                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6v6m0 0v6m0-6h6m-6 0H6"></path></svg>
+                            <span class="hidden sm:inline">Массовый ввод</span>
+                        </button>
+                        
+                        <button id="category-manager-btn" class="py-2 px-3 bg-teal-500 hover:bg-teal-600 text-white rounded-lg text-sm font-medium shadow-md transition hidden sm:block">
+                            Категории
+                        </button>
+                        
+                        <div class="w-px h-8 bg-gray-300"></div> <!-- Разделитель -->
+                        
+                        <div class="flex items-center space-x-3 bg-gray-100 p-2 rounded-xl border border-gray-200">
+                             <!-- Кнопка переключения ширины -->
+                            <button id="toggle-width-btn" class="p-1.5 rounded-full bg-blue-100 text-blue-700 hover:bg-blue-200 transition text-sm font-bold w-8 h-8 flex items-center justify-center" title="Расширить на всю ширину экрана">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 15l-3-3m0 0l3-3m-3 3h8M3 12a9 9 0 1118 0a9 9 0 01-18 0z"></path></svg>
+                            </button>
+                            
+                            <div class="w-px h-6 bg-gray-300"></div> <!-- Разделитель -->
+                            
+                            <span class="text-sm font-medium text-gray-600 hidden sm:block">Высота:</span>
+                             <button id="decrease-size-btn" class="p-1.5 rounded-full bg-red-100 text-red-700 hover:bg-red-200 transition text-sm font-bold w-8 h-8 flex items-center justify-center" title="Уменьшить высоту ячеек">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 12H4"></path></svg>
+                            </button>
+                             <button id="increase-size-btn" class="p-1.5 rounded-full bg-green-100 text-green-700 hover:bg-green-200 transition text-sm font-bold w-8 h-8 flex items-center justify-center" title="Увеличить высоту ячеек">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m-8-8h16"></path></svg>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="text-center mb-6">
+                    <h2 id="current-month-display" class="text-2xl font-bold text-gray-800 hidden"></h2>
+                    <button id="mobile-category-manager-btn" class="py-2 px-4 bg-teal-500 hover:bg-teal-600 text-white rounded-lg text-sm font-medium shadow-md transition sm:hidden">
+                        Управление категориями успеха
+                    </button>
+                </div>
+                
+                <div class="grid grid-cols-7 text-center mb-4 text-sm day-header">
+                    <div>Пн</div>
+                    <div>Вт</div>
+                    <div>Ср</div>
+                    <div>Чт</div>
+                    <div>Пт</div>
+                    <div>Сб</div>
+                    <div>Вс</div>
+                </div>
+
+                <div id="calendar-grid" class="grid grid-cols-7 gap-1 sm:gap-2">
+                    <!-- Ячейки календаря будут сгенерированы JavaScript -->
+                </div>
+            </div>
+
+            <!-- Боковая Панель: Статистика и Глобальные Цели (25% ширины) -->
+            <div id="sidebar-container" class="lg:w-1/4 w-full space-y-8">
+                 <!-- Характеристика Успеха -->
+                <div class="bg-white p-4 sm:p-6 rounded-xl shadow-lg h-fit" id="success-characteristic-panel">
+                    <p class="text-gray-500">Загрузка статистики...</p>
+                </div>
+                
+                <!-- Блокнот Глобальных Целей -->
+                <div class="bg-white p-4 sm:p-6 rounded-xl shadow-lg h-fit">
+                    <h3 class="text-xl font-semibold mb-3 text-gray-800 border-b pb-2">📋 Блокнот Глобальных Целей</h3>
+                    <textarea id="global-goals-notepad" 
+                              placeholder="Здесь можно записать долгосрочные планы, идеи, заметки или важные напоминания, не привязанные к конкретной дате. Сохраняется автоматически." 
+                              class="w-full p-3 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500 text-sm"></textarea>
+                    <p class="text-xs text-gray-500 mt-1">Текст сохраняется автоматически при вводе (через 1 секунду паузы).</p>
+                </div>
+                
+                <!-- НОВЫЙ БЛОК: Глобальные цели (список) -->
+                <div class="bg-white p-4 sm:p-6 rounded-xl shadow-lg h-fit">
+                    <h3 class="text-xl font-semibold mb-3 text-gray-800 border-b pb-2">🎯 Глобальные цели</h3>
+                    <div id="global-goals-list" class="max-h-60 overflow-y-auto mb-4">
+                        <!-- Список глобальных целей будет сгенерирован JavaScript -->
+                    </div>
+                    <div class="space-y-3">
+                        <textarea id="new-global-goal-input" rows="2" placeholder="Текст новой глобальной цели" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500 resize-none text-sm"></textarea>
+                        <button id="add-global-goal-btn" class="w-full py-2 px-4 border border-transparent rounded-lg shadow-sm text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 transition duration-150">
+                            Добавить глобальную цель
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+    <!-- Модальное окно для ввода Целей и Мероприятий (goals-modal) -->
+    <div id="goals-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 modal-bg">
+        <div class="bg-white rounded-xl shadow-2xl w-full max-w-4xl p-4 sm:p-6 transform transition-all duration-300 max-h-[90vh] overflow-y-auto">
+            <div class="flex justify-between items-center border-b pb-3 mb-4">
+                <h3 class="text-xl font-bold text-indigo-700" id="modal-title-date">Дата</h3>
+                <button id="close-goals-modal-btn" class="text-gray-400 hover:text-gray-600">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                </button>
+            </div>
+            
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <!-- Левая колонка: Цели и мероприятия -->
+                <div>
+                    <!-- Блок Важных Мероприятий -->
+                    <div class="mb-6 p-4 bg-indigo-50 rounded-lg border border-indigo-200">
+                         <h4 class="text-lg font-bold mb-2 text-indigo-700">📌 Важные мероприятия</h4>
+                         <div id="daily-events-list" class="max-h-24 overflow-y-auto mb-3">
+                            <!-- Список мероприятий, генерируемый JS -->
+                        </div>
+                        <!-- Форма добавления мероприятия -->
+                        <div class="flex space-x-2">
+                            <input type="text" id="new-event-input" placeholder="Оплата аренды, Контрольная по истории" class="flex-1 p-2 border border-gray-300 rounded-lg text-sm focus:ring-indigo-500 focus:border-indigo-500">
+                            <button id="add-event-btn" class="py-2 px-3 rounded-lg text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 transition duration-150">
+                                Добавить
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Список текущих целей -->
+                    <div class="mb-6">
+                         <h4 class="text-lg font-semibold mb-2 text-gray-800 border-b pb-1">🎯 Цели на день (отмечайте выполнение отдельно)</h4>
+                        <div id="daily-goals-list" class="max-h-60 overflow-y-auto border border-gray-200 rounded-lg divide-y divide-gray-100">
+                            <!-- Список целей, генерируемый JS -->
+                        </div>
+                    </div>
+
+                    <!-- Форма добавления новой цели -->
+                    <div class="pt-4 border-t border-gray-200">
+                        <h4 class="text-lg font-semibold mb-3 text-gray-800">Добавить новую цель</h4>
+                        <div class="space-y-4">
+                            <div>
+                                <textarea id="new-goal-input" rows="2" placeholder="Например: Закончить чтение главы 5." class="w-full p-3 border border-gray-300 rounded-lg focus:ring-teal-500 focus:border-teal-500 resize-none"></textarea>
+                            </div>
+                            
+                            <div>
+                                <label class="block text-sm font-medium text-gray-700 mb-2">Категории</label>
+                                <div id="new-goal-category-container" class="flex flex-wrap gap-x-4 gap-y-2 p-3 border border-gray-300 rounded-lg max-h-32 overflow-y-auto">
+                                    <!-- Checkboxes generated by JS -->
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="mt-4">
+                            <button id="add-goal-btn" class="w-full py-2 px-4 border border-transparent rounded-lg shadow-sm text-sm font-medium text-white bg-teal-600 hover:bg-teal-700 transition duration-150">
+                                Добавить Цель
+                            </button>
+                        </div>
+                    </div>
+                </div>
+                
+                <!-- Правая колонка: Самочувствие -->
+                <div>
+                    <div class="p-4 bg-gradient-to-br from-blue-50 to-indigo-50 rounded-lg border border-blue-200">
+                        <h4 class="text-lg font-bold mb-4 text-blue-700 flex items-center gap-2">
+                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.828 14.828a4 4 0 01-5.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+                            Самочувствие и сон
+                        </h4>
+                        
+                        <div class="space-y-4">
+                            <!-- Часы сна -->
+                            <div>
+                                <label for="sleep-hours" class="block text-sm font-medium text-gray-700 mb-1">Часы сна</label>
+                                <input type="number" id="sleep-hours" min="0" max="24" step="0.5" placeholder="7.5" class="w-full p-2 border border-gray-300 rounded-lg focus:ring-blue-500 focus:border-blue-500">
+                            </div>
+                            
+                            <!-- Настроение -->
+                            <div>
+                                <label for="mood-rating" class="block text-sm font-medium text-gray-700 mb-1">Настроение</label>
+                                <input type="range" id="mood-rating" min="1" max="5" step="1" value="3" class="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer slider">
+                                <div class="flex justify-between text-xs text-gray-500 mt-1">
+                                    <span>Очень плохо</span>
+                                    <span id="mood-display" class="font-medium text-blue-600">Нормально</span>
+                                    <span>Отлично</span>
+                                </div>
+                            </div>
+                            
+                            <!-- Продуктивность -->
+                            <div>
+                                <label for="productivity-rating" class="block text-sm font-medium text-gray-700 mb-1">Продуктивность</label>
+                                <input type="range" id="productivity-rating" min="1" max="5" step="1" value="3" class="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer slider">
+                                <div class="flex justify-between text-xs text-gray-500 mt-1">
+                                    <span>Очень низкая</span>
+                                    <span id="productivity-display" class="font-medium text-blue-600">Нормальная</span>
+                                    <span>Очень высокая</span>
+                                </div>
+                            </div>
+                            
+                            <button id="save-wellbeing-btn" class="w-full py-2 px-4 border border-transparent rounded-lg shadow-sm text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 transition duration-150">
+                                Сохранить данные о самочувствии
+                            </button>
+                            <!-- НОВАЯ КНОПКА: Сброс данных о самочувствии -->
+                            <button id="reset-wellbeing-btn" class="w-full py-2 px-4 border border-transparent rounded-lg shadow-sm text-sm font-medium text-white bg-red-600 hover:bg-red-700 transition duration-150">
+                                Сбросить данные о самочувствии
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Модальное окно для управления Категориями -->
+    <div id="category-manager-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 modal-bg">
+        <div class="bg-white rounded-xl shadow-2xl w-full max-w-lg p-4 sm:p-6 transform transition-all duration-300 max-h-[90vh] overflow-y-auto">
+            <div class="flex justify-between items-center border-b pb-3 mb-4">
+                <h3 class="text-xl font-bold text-teal-700">Управление Категориями Успеха</h3>
+                <button id="close-category-modal-btn" class="text-gray-400 hover:text-gray-600">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                </button>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <!-- Список существующих категорий -->
+                <div>
+                    <h4 class="text-lg font-semibold mb-3 text-gray-800">Активные категории:</h4>
+                    <div id="category-list" class="border border-gray-200 rounded-lg divide-y divide-gray-100 max-h-64 overflow-y-auto">
+                        <!-- Список будет сгенерирован JS -->
+                    </div>
+                </div>
+
+                <!-- Форма добавления новой категории -->
+                <div class="p-4 bg-gray-50 rounded-lg">
+                    <h4 class="text-lg font-semibold mb-3 text-gray-800">Добавить новую категорию</h4>
+                    <div class="space-y-3">
+                        <div>
+                            <label for="new-category-name" class="block text-sm font-medium text-gray-700">Название</label>
+                            <input type="text" id="new-category-name" placeholder="Например, 'Спорт'" class="w-full p-2 border border-gray-300 rounded-lg focus:ring-teal-500 focus:border-teal-500">
+                        </div>
+                        <div>
+                            <label for="new-category-color" class="block text-sm font-medium text-gray-700">Цвет</label>
+                            <select id="new-category-color" class="w-full p-2 border border-gray-300 rounded-lg focus:ring-teal-500 focus:border-teal-500">
+                                <!-- Опции цветов будут сгенерированы JS -->
+                            </select>
+                        </div>
+                        <button id="add-new-category-btn" class="w-full py-2 px-4 border border-transparent rounded-lg shadow-sm text-sm font-medium text-white bg-teal-500 hover:bg-teal-600 transition duration-150">
+                            Добавить в список
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="mt-6 text-right">
+                 <button id="save-categories-btn" class="py-2 px-6 border border-transparent rounded-lg shadow-md text-base font-medium text-white bg-indigo-600 hover:bg-indigo-700 transition duration-150">
+                    Сохранить Изменения
+                </button>
+            </div>
+        </div>
+    </div>
+    
+    <!-- Модальное окно для Массового Ввода Целей/Мероприятий (mass-entry-modal) -->
+    <div id="mass-entry-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 modal-bg">
+        <div class="bg-white rounded-xl shadow-2xl w-full max-w-2xl p-4 sm:p-6 transform transition-all duration-300 max-h-[90vh] overflow-y-auto">
+            <div class="flex justify-between items-center border-b pb-3 mb-4">
+                <h3 class="text-xl font-bold text-fuchsia-700">🗓️ Массовое добавление/удаление задач</h3>
+                <button id="close-mass-entry-modal-btn" class="text-gray-400 hover:text-gray-600">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                </button>
+            </div>
+            
+            <div class="space-y-6">
+                <!-- Шаг 1: Выбор Диапазона и Паттерна -->
+                <div class="p-4 bg-fuchsia-50 rounded-lg border border-fuchsia-200">
+                    <h4 class="text-lg font-bold mb-3 text-fuchsia-700">1. Выберите диапазон и частоту</h4>
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <div>
+                            <label for="mass-start-date" class="block text-sm font-medium text-gray-700">Начальная дата</label>
+                            <input type="date" id="mass-start-date" class="w-full p-2 border border-gray-300 rounded-lg focus:ring-fuchsia-500 focus:border-fuchsia-500">
+                        </div>
+                        <div>
+                            <label for="mass-end-date" class="block text-sm font-medium text-gray-700">Конечная дата</label>
+                            <input type="date" id="mass-end-date" class="w-full p-2 border border-gray-300 rounded-lg focus:ring-fuchsia-500 focus:border-fuchsia-500">
+                        </div>
+                        <div>
+                            <label for="mass-recurrence-pattern" class="block text-sm font-medium text-gray-700">Частота повторения</label>
+                            <select id="mass-recurrence-pattern" class="w-full p-2 border border-gray-300 rounded-lg focus:ring-fuchsia-500 focus:border-fuchsia-500">
+                                <option value="every_day">Каждый день в диапазоне</option>
+                                <option value="weekdays">Только будние дни (Пн-Пт)</option>
+                                <option value="weekends">Только выходные дни (Сб-Вс)</option>
+                                <option value="mwf">Понедельник, Среда, Пятница (MWF)</option>
+                                <option value="tts">Вторник, Четверг, Суббота (TTS)</option>
+                                <option value="even">Только четные дни месяца</option>
+                                <option value="odd">Только нечетные дни месяца</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Шаг 2: Ввод Данных -->
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <!-- Цель (используется для добавления/удаления) -->
+                    <div class="p-4 bg-white border border-gray-200 rounded-lg shadow-sm">
+                         <h4 class="text-lg font-bold mb-3 text-teal-700">Цель (для добавления/удаления)</h4>
+                         <div>
+                            <label for="mass-goal-text" class="block text-sm font-medium text-gray-700 mb-1">Текст Цели</label>
+                            <textarea id="mass-goal-text" rows="2" placeholder="Заниматься спортом" class="w-full p-2 border border-gray-300 rounded-lg focus:ring-teal-500 focus:border-teal-500 resize-none"></textarea>
+                        </div>
+                         <div class="mt-3">
+                            <label class="block text-sm font-medium text-gray-700 mb-2">Категории (только для добавления)</label>
+                            <div id="mass-category-container" class="flex flex-wrap gap-x-4 gap-y-2 p-3 border border-gray-300 rounded-lg bg-gray-50 max-h-24 overflow-y-auto">
+                                <!-- Checkboxes generated by JS -->
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Мероприятие (используется для добавления/удаления) -->
+                    <div class="p-4 bg-white border border-gray-200 rounded-lg shadow-sm">
+                         <h4 class="text-lg font-bold mb-3 text-indigo-700">Мероприятие (для добавления/удаления)</h4>
+                         <div>
+                            <label for="mass-event-text" class="block text-sm font-medium text-gray-700 mb-1">Текст Мероприятия</label>
+                            <textarea id="mass-event-text" rows="2" placeholder="Уроки фортепиано, 18:00" class="w-full p-2 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500 resize-none"></textarea>
+                        </div>
+                         <p class="text-xs text-gray-500 mt-2 p-1 bg-gray-100 rounded">Укажите текст для той записи, которую хотите добавить или удалить. Оставьте поле пустым, если не нужно его обрабатывать.</p>
+                    </div>
+                </div>
+
+                <!-- Сообщение о результате -->
+                <div id="mass-entry-message" class="text-sm font-medium p-2 rounded-lg mt-3 hidden"></div>
+
+                <!-- Шаг 3: Кнопки действий -->
+                <div class="flex justify-center gap-4 mt-6">
+                    <button id="apply-mass-entry-btn" class="py-2 px-6 border border-transparent rounded-lg shadow-md text-base font-medium text-white bg-green-600 hover:bg-green-700 transition duration-150">
+                        Применить (Добавить)
+                    </button>
+                    <button id="delete-mass-entry-btn" class="py-2 px-6 border border-transparent rounded-lg shadow-md text-base font-medium text-white bg-red-600 hover:bg-red-700 transition duration-150">
+                        Удалить
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+    
+    <!-- Модальное окно Статистики -->
+    <div id="stats-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 modal-bg">
+        <div class="bg-white rounded-xl shadow-2xl w-full max-w-6xl p-4 sm:p-6 transform transition-all duration-300 max-h-[90vh] overflow-y-auto">
+            <div class="flex justify-between items-center border-b pb-3 mb-4">
+                <h3 class="text-xl font-bold text-indigo-700">📊 Статистика и Аналитика</h3>
+                <button id="close-stats-modal-btn" class="text-gray-400 hover:text-gray-600">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                </button>
+            </div>
+            
+            <div class="space-y-6">
+                <!-- Графики корреляции -->
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <div class="p-4 bg-white border border-gray-200 rounded-lg shadow-sm">
+                        <canvas id="sleep-mood-chart" width="400" height="300"></canvas>
+                    </div>
+                    <div class="p-4 bg-white border border-gray-200 rounded-lg shadow-sm">
+                        <canvas id="sleep-productivity-chart" width="400" height="300"></canvas>
+                    </div>
+                </div>
+                
+                <!-- Статистика корреляции -->
+                <div class="p-4 bg-white border border-gray-200 rounded-lg shadow-sm">
+                    <h4 class="text-lg font-bold mb-4 text-gray-800">Статистика корреляции</h4>
+                    <div id="correlation-stats">
+                        <!-- Статистика будет сгенерирована JavaScript -->
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Модальное окно аутентификации -->
+    <div id="auth-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 modal-bg">
+        <div class="bg-white rounded-xl shadow-2xl w-full max-w-md p-6 transform transition-all duration-300">
+            <div class="flex justify-between items-center border-b pb-3 mb-4">
+                <h3 class="text-xl font-bold text-indigo-700">Вход / Регистрация</h3>
+                <button id="close-auth-modal-btn" class="text-gray-400 hover:text-gray-600">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                </button>
+            </div>
+            
+            <div class="space-y-4">
+                <div>
+                    <label for="auth-email" class="block text-sm font-medium text-gray-700 mb-1">Email</label>
+                    <input type="email" id="auth-email" placeholder="your@email.com" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500">
+                </div>
+                
+                <div>
+                    <label for="auth-password" class="block text-sm font-medium text-gray-700 mb-1">Пароль</label>
+                    <input type="password" id="auth-password" placeholder="Ваш пароль" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500">
+                </div>
+                
+                <div id="auth-message" class="text-sm font-medium p-2 rounded-lg mt-2 hidden"></div>
+                
+                <div class="flex gap-3 pt-2">
+                    <button id="login-btn" class="flex-1 py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium transition">
+                        Войти
+                    </button>
+                    <button id="register-btn" class="flex-1 py-3 bg-green-600 hover:bg-green-700 text-white rounded-lg font-medium transition">
+                        Регистрация
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Добавляем обработчики для слайдеров самочувствия
+        document.getElementById('mood-rating').addEventListener('input', function() {
+            updateRatingDisplay('mood-rating', 'mood-display');
+        });
+        
+        document.getElementById('productivity-rating').addEventListener('input', function() {
+            updateRatingDisplay('productivity-rating', 'productivity-display');
+        });
+    </script>
+</body>
+</html>
